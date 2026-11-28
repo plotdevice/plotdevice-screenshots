@@ -955,6 +955,10 @@ def shoot_textedit(shot, appearance, scr, found):
     osa('set frontmost to true', 'TextEdit')
     settle(1)
 
+    # a document opened from a file still checks its spelling, so turn that off in its own menu
+    spelling = 'menu item "Check Spelling While Typing" of menu 1 of menu item "Spelling and Grammar" of menu 1 of menu bar item "Edit" of menu bar 1'
+    info['spelling'] = osa('if value of attribute "AXMenuItemMarkChar" of %s is not missing value then click %s' % (spelling, spelling), 'TextEdit')
+
     if te.get('paste'):
         with open(os.path.join(MANUAL, te['paste']), encoding='utf-8') as f:
             clip(f.read())

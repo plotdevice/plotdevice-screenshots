@@ -979,7 +979,8 @@ def shoot_textedit(shot, appearance, scr, found):
     left, top = (sx + sw - w - 40, H - sy - h - 40) if te.get('menu') else (sx + 140, H - (sy + sh) + 120)
     info['position'] = osa('set position of window 1 to {%d, %d}' % (left, top), 'TextEdit')
     info['size'] = osa('set size of window 1 to {%d, %d}' % (w, h), 'TextEdit')
-    settle(1)
+    subprocess.run(['open', '-a', 'TextEdit']) # make it the active app (system events' frontmost doesn't always)
+    settle(2)
     place_pointer(None, scr, found, {})
 
     # open whatever stays up through both grabs, and measure the region (in top-left coordinates)

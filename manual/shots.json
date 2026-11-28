@@ -705,6 +705,9 @@
   "frame": [
    460,
    395
+  ],
+  "appearances": [
+   "light"
   ]
  },
  {
@@ -716,6 +719,9 @@
   "frame": [
    460,
    443
+  ],
+  "appearances": [
+   "light"
   ]
  },
  {
@@ -727,6 +733,9 @@
     "item": "Make Plain Text",
     "through": "Help"
    }
-  }
+  },
+  "appearances": [
+   "light"
+  ]
  }
 ]

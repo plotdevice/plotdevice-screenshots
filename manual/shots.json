@@ -737,5 +737,34 @@
   "appearances": [
    "light"
   ]
+ },
+ {
+  "name": "experiment-textedit-nocaret",
+  "textedit": {
+   "open": "assets/sarah-records.txt",
+   "as": "~/Documents/sarah-records.txt"
+  },
+  "frame": [
+   460,
+   395
+  ],
+  "appearances": [
+   "light"
+  ],
+  "install": []
+ },
+ {
+  "name": "experiment-textedit-paste",
+  "textedit": {
+   "paste": "assets/sarah-records.txt"
+  },
+  "frame": [
+   460,
+   395
+  ],
+  "appearances": [
+   "light"
+  ],
+  "install": []
  }
 ]

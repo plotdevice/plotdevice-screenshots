@@ -969,8 +969,8 @@ def shoot_textedit(shot, appearance, scr, found):
     if te.get('caret_at_end'):
         osa('key code 125 using command down', 'TextEdit')
         settle(0.5)
-        vertical = '(first scroll bar of scroll area 1 of window 1 whose orientation is "AXVerticalOrientation")'
-        info['scroll'] = osa('set value of %s to 0' % vertical, 'TextEdit')
+        osa('key code 115', 'TextEdit') # home scrolls to the top without moving the caret
+        settle(2) # until the overlay scroller fades
 
     # place the window (out of the way, when the shot is of a menu)
     H = found[0]['frame'][3]

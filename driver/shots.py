@@ -865,7 +865,6 @@ TEXTEDIT_DEFAULTS = dict(
 )
 TEXTEDIT_STATE = ['~/Library/Containers/com.apple.TextEdit/Data/Library/Autosave Information',
                   '~/Library/Containers/com.apple.TextEdit/Data/Library/Saved Application State/com.apple.TextEdit.savedState']
-SAVE_PANEL_OWNERS = ('Open and Save Panel Service', 'com.apple.appkit.xpc.openAndSavePanelService')
 
 def clip(text):
     subprocess.run(['pbcopy'], input=text.encode('utf-8'), env=dict(os.environ, LANG='en_US.UTF-8'))
@@ -876,8 +875,7 @@ def app_windows(app, menus=False):
     out = []
     for w in Q.CGWindowListCopyWindowInfo(Q.kCGWindowListOptionOnScreenOnly, Q.kCGNullWindowID) or []:
         layer = w.get('kCGWindowLayer', 0)
-        mine = w.get('kCGWindowOwnerName') in (app,) + SAVE_PANEL_OWNERS
-        if mine and (layer >= 101 if menus else layer == 0):
+        if w.get('kCGWindowOwnerName') == app and (layer >= 101 if menus else layer == 0):
             b = w['kCGWindowBounds']
             out.append([b['X'], b['Y'], b['Width'], b['Height']])
     return out
@@ -996,10 +994,7 @@ def shoot_textedit(shot, appearance, scr, found):
     # an untitled document only draws as active a moment after TextEdit is activated and the window raised
     settle(2)
 
-    # what had focus at the moment of the grab, and who owns the windows in the region
-    import Quartz as Q
-    info['owners'] = sorted({w.get('kCGWindowOwnerName') for w in Q.CGWindowListCopyWindowInfo(Q.kCGWindowListOptionOnScreenOnly, Q.kCGNullWindowID) or []
-                             if w.get('kCGWindowLayer', 0) == 0 and w.get('kCGWindowOwnerName') in ('TextEdit',) + SAVE_PANEL_OWNERS})
+    # what had focus at the moment of the grab
     front = subprocess.run(['osascript', '-e', 'tell application "System Events" to get name of first process whose frontmost is true'], capture_output=True, text=True)
     info['frontmost'] = front.stdout.strip() or front.stderr.strip()
     info['main'] = osa('get value of attribute "AXMain" of window 1', 'TextEdit')

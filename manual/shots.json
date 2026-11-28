@@ -694,5 +694,39 @@
   "split": 300,
   "output": 230,
   "seed": 6
+ },
+ {
+  "name": "strings-textedit",
+  "textedit": {
+   "open": "assets/sarah-records.txt",
+   "as": "~/Documents/sarah-records.txt",
+   "lock": true
+  },
+  "frame": [
+   460,
+   395
+  ]
+ },
+ {
+  "name": "strings-unicode2",
+  "textedit": {
+   "paste": "assets/anna-karenina.txt",
+   "save_as": "Анна Каренина"
+  },
+  "frame": [
+   460,
+   443
+  ]
+ },
+ {
+  "name": "strings-plaintext",
+  "textedit": {
+   "rich": true,
+   "menu": {
+    "bar": "Format",
+    "item": "Make Plain Text",
+    "through": "Help"
+   }
+  }
  }
 ]

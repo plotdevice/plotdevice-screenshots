@@ -35,6 +35,14 @@ Shot keys:
   viewer    a script within manual/scripts to run with the command line tool, shooting its window
             from that process (PD_SHOTS_MODE=viewer) rather than the app's
   appearances  [light] and/or [dark] to shoot this one in, instead of the default (APPEARANCES)
+  textedit  shoot a TextEdit window instead of a document, driven through System Events:
+            {open: a file within manual/ to open, as: where to put it first (its extension is hidden,
+            so the title shows just its name), paste: a file within manual/ to paste into a new
+            untitled document, rich: true for a rich text document, lock: true to prevent editing
+            (hiding the caret), save_as: a name to type into the Save sheet left open on top,
+            menu: {bar: title, item: title, through: the last menu bar title to include} to grab
+            just the menu bar & open menu}
+  frame     [w, h] of a TextEdit window in points
 """
 import os, sys, json, time, shutil, threading, traceback, subprocess
 
@@ -201,9 +209,10 @@ def backdrop(rect_frame, color):
         return bg
     return on_main(making)
 
-def osa(body):
-    """Run a System Events command against this process and return its output"""
-    script = 'tell application "System Events" to tell (first process whose unix id is %d) to %s' % (os.getpid(), body)
+def osa(body, app=None):
+    """Run a System Events command against this process (or the named app's) and return its output"""
+    who = 'process "%s"' % app if app else '(first process whose unix id is %d)' % os.getpid()
+    script = 'tell application "System Events" to tell %s to %s' % (who, body)
     res = subprocess.run(['osascript', '-e', script], capture_output=True, text=True, timeout=30)
     return res.stdout.strip() if res.returncode == 0 else 'error: ' + res.stderr.strip()
 
@@ -293,14 +302,15 @@ def editor_state(ctrl, ed):
     parts.append('ed.renderer.updateFull(true); "ok"')
     return js(ctrl, '; '.join(parts))
 
-def open_menu(menu):
+def open_menu(menu, app=None):
     import Quartz as Q
     bar = menu['bar']
-    click = subprocess.Popen(['osascript', '-e', 'tell application "System Events" to tell (first process whose unix id is %d) to click menu bar item "%s" of menu bar 1' % (os.getpid(), bar)],
+    who = 'process "%s"' % app if app else '(first process whose unix id is %d)' % os.getpid()
+    click = subprocess.Popen(['osascript', '-e', 'tell application "System Events" to tell %s to click menu bar item "%s" of menu bar 1' % (who, bar)],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     settle(2)
     if menu.get('item'):
-        vals = osa('get {position, size} of menu item "%s" of menu 1 of menu bar item "%s" of menu bar 1' % (menu['item'], bar))
+        vals = osa('get {position, size} of menu item "%s" of menu 1 of menu bar item "%s" of menu bar 1' % (menu['item'], bar), app)
         try:
             x, y, w, h = [float(v) for v in vals.split(',')]
             pt = (x + w / 2, y + h / 2)
@@ -865,6 +875,150 @@ def shoot_prefs(shot, appearance, scr, found):
     on_main(win.close)
     settle(1)
 
+#
+# other apps' windows (TextEdit), driven through System Events
+#
+
+TEXTEDIT_DEFAULTS = dict(
+    NSShowAppCentricOpenPanelInsteadOfUntitledFile=False, # a new document at launch, not an open panel
+    ApplePersistenceIgnoreState=True, NSQuitAlwaysKeepsWindows=False,
+    PlainTextEncodingForWrite=4, # utf-8
+    AddExtensionToNewPlainTextFiles=True,
+    NSNavPanelExpandedStateForSaveMode=False,
+    NSNavLastRootDirectory='~/Documents',
+)
+TEXTEDIT_STATE = ['~/Library/Containers/com.apple.TextEdit/Data/Library/Autosave Information',
+                  '~/Library/Containers/com.apple.TextEdit/Data/Library/Saved Application State/com.apple.TextEdit.savedState']
+SAVE_PANEL_OWNERS = ('Open and Save Panel Service', 'com.apple.appkit.xpc.openAndSavePanelService')
+
+def clip(text):
+    subprocess.run(['pbcopy'], input=text.encode('utf-8'), env=dict(os.environ, LANG='en_US.UTF-8'))
+
+def app_windows(app, menus=False):
+    """The on-screen frames of an app's windows (or its open menus), in screencapture's top-left coordinates"""
+    import Quartz as Q
+    out = []
+    for w in Q.CGWindowListCopyWindowInfo(Q.kCGWindowListOptionOnScreenOnly, Q.kCGNullWindowID) or []:
+        layer = w.get('kCGWindowLayer', 0)
+        mine = w.get('kCGWindowOwnerName') in (app,) + SAVE_PANEL_OWNERS
+        if mine and (layer >= 101 if menus else layer == 0):
+            b = w['kCGWindowBounds']
+            out.append([b['X'], b['Y'], b['Width'], b['Height']])
+    return out
+
+def frame_of(vals):
+    """{position, size} as System Events reports them, or None"""
+    try:
+        return [float(v) for v in vals.split(',')]
+    except ValueError:
+        return None
+
+def launch_textedit(te):
+    """Quit TextEdit, reset its state & preferences, and relaunch it with the shot's document"""
+    from AppKit import NSFileManager, NSFileExtensionHidden
+    subprocess.run(['killall', 'TextEdit'], capture_output=True)
+    settle(2)
+    for state in TEXTEDIT_STATE:
+        shutil.rmtree(os.path.expanduser(state), ignore_errors=True)
+    for key, val in dict(TEXTEDIT_DEFAULTS, RichText=bool(te.get('rich'))).items():
+        if isinstance(val, bool):
+            arg = ['-bool', 'true' if val else 'false']
+        elif isinstance(val, int):
+            arg = ['-int', str(val)]
+        else:
+            arg = ['-string', os.path.expanduser(val)]
+        subprocess.run(['defaults', 'write', 'com.apple.TextEdit', key] + arg, capture_output=True)
+
+    if te.get('open'):
+        dest = os.path.expanduser(te['as'])
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copy(os.path.join(MANUAL, te['open']), dest)
+        NSFileManager.defaultManager().setAttributes_ofItemAtPath_error_({NSFileExtensionHidden: True}, dest, None)
+        subprocess.run(['open', '-a', 'TextEdit', dest])
+    else:
+        subprocess.run(['open', '-a', 'TextEdit'])
+    settle(5)
+    names = osa('get name of every window', 'TextEdit')
+    if not app_windows('TextEdit'):
+        osa('keystroke "n" using command down', 'TextEdit') # an open panel (or nothing) came up instead
+        settle(2)
+        names = osa('get name of every window', 'TextEdit')
+    return names
+
+def shoot_textedit(shot, appearance, scr, found):
+    """A TextEdit window, with its Save sheet open or just one of its menus"""
+    from AppKit import NSApp, NSColor
+    name = shot['name'] + ('-dark' if appearance == 'dark' else '')
+    te = shot['textedit']
+    info = dict(windows=launch_textedit(te))
+    osa('set frontmost to true', 'TextEdit')
+    settle(1)
+
+    if te.get('paste'):
+        with open(os.path.join(MANUAL, te['paste']), encoding='utf-8') as f:
+            clip(f.read())
+        osa('keystroke "v" using command down', 'TextEdit')
+        settle(1)
+        osa('key code 126 using command down', 'TextEdit') # back to the top
+    if te.get('lock'):
+        info['lock'] = osa('click menu item "Prevent Editing" of menu 1 of menu bar item "Format" of menu bar 1', 'TextEdit')
+
+    # place the window (out of the way, when the shot is of a menu)
+    H = found[0]['frame'][3]
+    sx, sy, sw, sh = scr['frame']
+    w, h = shot.get('frame', [460, 400])
+    left, top = (sx + sw - w - 40, H - sy - h - 40) if te.get('menu') else (sx + 140, H - (sy + sh) + 120)
+    info['position'] = osa('set position of window 1 to {%d, %d}' % (left, top), 'TextEdit')
+    info['size'] = osa('set size of window 1 to {%d, %d}' % (w, h), 'TextEdit')
+    settle(1)
+    place_pointer(None, scr, found, {})
+
+    # open whatever stays up through both grabs, and measure the region (in top-left coordinates)
+    click = None
+    if te.get('save_as'):
+        osa('keystroke "s" using command down', 'TextEdit')
+        settle(3)
+        clip(te['save_as'])
+        for key in ('a', 'v', 'a'): # replace the suggested name, then select it as the panel does
+            osa('keystroke "%s" using command down' % key, 'TextEdit')
+            settle(0.5)
+        settle(1)
+    if te.get('menu'):
+        menu = te['menu']
+        click = open_menu(menu, 'TextEdit')
+        first = frame_of(osa('get {position, size} of menu bar item "%s" of menu bar 1' % menu['bar'], 'TextEdit'))
+        last = frame_of(osa('get {position, size} of menu bar item "%s" of menu bar 1' % menu.get('through', menu['bar']), 'TextEdit'))
+        menus = app_windows('TextEdit', menus=True)
+        info['menu'] = dict(bar=first, through=last, menus=menus)
+        if first is None or last is None:
+            close_menu(click)
+            raise RuntimeError('menu bar item not found: %r' % menu)
+        x0, y0 = first[0] - 8, first[1]
+        x1 = max([last[0] + last[2] + 8] + [m[0] + m[2] + MARGIN for m in menus])
+        y1 = max([first[1] + first[3]] + [m[1] + m[3] + MARGIN for m in menus])
+    else:
+        frames = app_windows('TextEdit')
+        info['frames'] = frames
+        x0, y0 = min(f[0] for f in frames) - MARGIN, min(f[1] for f in frames) - MARGIN
+        x1, y1 = max(f[0] + f[2] for f in frames) + MARGIN, max(f[1] + f[3] for f in frames) + MARGIN
+
+    pad = [x0, H - y1, x1 - x0, y1 - y0] # back to cocoa coordinates for the backdrop
+    rect = global_rect(found, pad, 0)
+    bg = backdrop(pad, 'white')
+    ok = True
+    for color in ('white', 'black'):
+        on_main(lambda: bg.setBackgroundColor_(getattr(NSColor, color + 'Color')()))
+        settle(1)
+        ok = grab(os.path.join(OUT, 'raw', '%s@%s.png' % (name, color)), rect) and ok
+    if click is not None:
+        close_menu(click)
+    on_main(bg.close)
+    subprocess.run(['killall', 'TextEdit'], capture_output=True)
+    settle(2)
+    on_main(lambda: NSApp().activateIgnoringOtherApps_(True))
+    log('captured' if ok else 'FAILED', name, json.dumps(info, default=str))
+    results.append(dict(name=name, ok=ok, **info))
+
 def viewer_main():
     """Run inside the command line tool's process: shoot its viewer window in light & dark"""
     from AppKit import NSApp
@@ -948,7 +1102,8 @@ def main():
                 if shot.get('viewer'):
                     continue # shot by the command line tool (see start_viewer)
                 try:
-                    (shoot_prefs if shot.get('prefs') else shoot)(shot, appearance, scr, found)
+                    shooter = shoot_prefs if shot.get('prefs') else shoot_textedit if shot.get('textedit') else shoot
+                    shooter(shot, appearance, scr, found)
                 except Exception as e:
                     traceback.print_exc()
                     results.append(dict(name=shot['name'], appearance=appearance, ok=False, error=repr(e)))

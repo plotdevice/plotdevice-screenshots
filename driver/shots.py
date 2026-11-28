@@ -691,35 +691,11 @@ def probe_menu(probe):
             action = it.action()
             items.append(dict(title=str(it.title()), action=(action.decode() if isinstance(action, bytes) else str(action)) if action else None,
                               identifier=str(it.identifier()) if it.identifier() else None, hidden=bool(it.isHidden()),
-                              separator=bool(it.isSeparatorItem()), submenu=bool(it.hasSubmenu()), cls=str(it.className()),
-                              image=it.image() is not None,
-                              visibility=int(it.preferredImageVisibility()) if it.respondsToSelector_('preferredImageVisibility') else None))
+                              separator=bool(it.isSeparatorItem()), submenu=bool(it.hasSubmenu()), cls=str(it.className())))
         return items
     def opening():
         click = open_menu(dict(bar=bar))
         close_menu(click)
-    if probe.get('bars'):
-        # an inventory of every menu (and submenu), each opened once first
-        def walk(menu, depth=0):
-            rows = []
-            for it in menu.itemArray():
-                if it.isSeparatorItem():
-                    continue
-                action = it.action()
-                row = dict(title=str(it.title()), image=it.image() is not None, hidden=bool(it.isHidden()),
-                           action=(action.decode() if isinstance(action, bytes) else str(action)) if action else None,
-                           id=str(it.identifier()) if it.identifier() else None,
-                           visibility=int(it.preferredImageVisibility()) if it.respondsToSelector_('preferredImageVisibility') else None)
-                if it.hasSubmenu() and depth < 3:
-                    row['submenu'] = walk(it.submenu(), depth + 1)
-                rows.append(row)
-            return rows
-        out = {}
-        for b in probe['bars']:
-            opening_bar = open_menu(dict(bar=b))
-            close_menu(opening_bar)
-            out[b] = on_main(lambda: walk(NSApp().mainMenu().itemWithTitle_(b).submenu()))
-        return out
     out = dict(launch=on_main(listing))
     opening()
     out['opened'] = on_main(listing)
@@ -730,8 +706,6 @@ def probe_menu(probe):
             if probe['remove'].lower() in str(it.title()).lower():
                 menu.removeItem_(it)
         return gone
-    if not probe.get('remove'):
-        return out
     out['removed'] = on_main(removing)
     opening()
     out['reopened'] = on_main(listing)
@@ -948,9 +922,7 @@ def launch_textedit(te):
     settle(5)
     names = osa('get name of every window', 'TextEdit')
     if not app_windows('TextEdit'):
-        osa('keystroke "n" using command down', 'TextEdit') # an open panel (or nothing) came up instead
-        settle(2)
-        names = osa('get name of every window', 'TextEdit')
+        raise RuntimeError('TextEdit showed no window (it has: %s)' % names)
     return names
 
 def shoot_textedit(shot, appearance, scr, found):
@@ -962,8 +934,11 @@ def shoot_textedit(shot, appearance, scr, found):
     osa('set frontmost to true', 'TextEdit')
     settle(1)
 
+    # spell-checking should be off from the preferences; turning it off through the menu leaves the scroller expanded
     spelling = 'menu item "Check Spelling While Typing" of menu 1 of menu item "Spelling and Grammar" of menu 1 of menu bar item "Edit" of menu bar 1'
-    info['spelling'] = osa('value of attribute "AXMenuItemMarkChar" of %s' % spelling, 'TextEdit') # just a record: clicking it leaves the scroller expanded
+    info['spelling'] = osa('value of attribute "AXMenuItemMarkChar" of %s' % spelling, 'TextEdit')
+    if info['spelling'] != 'missing value':
+        log('WARNING spell-checking is on in TextEdit, so its preferences were ignored', name)
 
     if te.get('paste'):
         with open(os.path.join(MANUAL, te['paste']), encoding='utf-8') as f:
@@ -975,7 +950,7 @@ def shoot_textedit(shot, appearance, scr, found):
         osa('key code 125 using command down', 'TextEdit')
         settle(0.5)
         osa('key code 115', 'TextEdit') # home scrolls to the top without moving the caret
-        settle(2) # until the overlay scroller fades
+        settle(2) # scrolling flashes the overlay scroller, so let it fade
 
     # place the window (out of the way, when the shot is of a menu)
     H = found[0]['frame'][3]
@@ -1018,7 +993,13 @@ def shoot_textedit(shot, appearance, scr, found):
         x0, y0 = min(f[0] for f in frames) - MARGIN, min(f[1] for f in frames) - MARGIN
         x1, y1 = max(f[0] + f[2] for f in frames) + MARGIN, max(f[1] + f[3] for f in frames) + MARGIN
 
-    # what had focus at the moment of the grab
+    # an untitled document only draws as active a moment after TextEdit is activated and the window raised
+    settle(2)
+
+    # what had focus at the moment of the grab, and who owns the windows in the region
+    import Quartz as Q
+    info['owners'] = sorted({w.get('kCGWindowOwnerName') for w in Q.CGWindowListCopyWindowInfo(Q.kCGWindowListOptionOnScreenOnly, Q.kCGNullWindowID) or []
+                             if w.get('kCGWindowLayer', 0) == 0 and w.get('kCGWindowOwnerName') in ('TextEdit',) + SAVE_PANEL_OWNERS})
     front = subprocess.run(['osascript', '-e', 'tell application "System Events" to get name of first process whose frontmost is true'], capture_output=True, text=True)
     info['frontmost'] = front.stdout.strip() or front.stderr.strip()
     info['main'] = osa('get value of attribute "AXMain" of window 1', 'TextEdit')

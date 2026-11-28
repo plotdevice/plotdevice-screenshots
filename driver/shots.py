@@ -38,8 +38,8 @@ Shot keys:
   textedit  shoot a TextEdit window instead of a document, driven through System Events:
             {open: a file within manual/ to open, as: where to put it first (its extension is hidden,
             so the title shows just its name), paste: a file within manual/ to paste into a new
-            untitled document, rich: true for a rich text document, lock: true to prevent editing
-            (hiding the caret), save_as: a name to type into the Save sheet left open on top,
+            untitled document, rich: true for a rich text document, caret_at_end: true to move the
+            caret out of view (then scroll back to the top), save_as: a name to type into the Save sheet left open on top,
             menu: {bar: title, item: title, through: the last menu bar title to include} to grab
             just the menu bar & open menu}
   frame     [w, h] of a TextEdit window in points
@@ -886,6 +886,7 @@ TEXTEDIT_DEFAULTS = dict(
     AddExtensionToNewPlainTextFiles=True,
     NSNavPanelExpandedStateForSaveMode=False,
     NSNavLastRootDirectory='~/Documents',
+    CheckSpellingWhileTyping=False, CheckGrammarWithSpelling=False, CorrectSpellingAutomatically=False,
 )
 TEXTEDIT_STATE = ['~/Library/Containers/com.apple.TextEdit/Data/Library/Autosave Information',
                   '~/Library/Containers/com.apple.TextEdit/Data/Library/Saved Application State/com.apple.TextEdit.savedState']
@@ -960,8 +961,11 @@ def shoot_textedit(shot, appearance, scr, found):
         osa('keystroke "v" using command down', 'TextEdit')
         settle(1)
         osa('key code 126 using command down', 'TextEdit') # back to the top
-    if te.get('lock'):
-        info['lock'] = osa('click menu item "Prevent Editing" of menu 1 of menu bar item "Format" of menu bar 1', 'TextEdit')
+    if te.get('caret_at_end'):
+        osa('key code 125 using command down', 'TextEdit')
+        settle(0.5)
+        vertical = '(first scroll bar of scroll area 1 of window 1 whose orientation is "AXVerticalOrientation")'
+        info['scroll'] = osa('set value of %s to 0' % vertical, 'TextEdit')
 
     # place the window (out of the way, when the shot is of a menu)
     H = found[0]['frame'][3]

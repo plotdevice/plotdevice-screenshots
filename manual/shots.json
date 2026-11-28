@@ -700,7 +700,7 @@
   "textedit": {
    "open": "assets/sarah-records.txt",
    "as": "~/Documents/sarah-records.txt",
-   "lock": true
+   "caret_at_end": true
   },
   "frame": [
    460,

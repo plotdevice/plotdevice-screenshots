@@ -887,6 +887,7 @@ TEXTEDIT_DEFAULTS = dict(
     NSNavPanelExpandedStateForSaveMode=False,
     NSNavLastRootDirectory='~/Documents',
     CheckSpellingWhileTyping=False, CheckGrammarWithSpelling=False, CorrectSpellingAutomatically=False,
+    AppleShowScrollBars='WhenScrolling', # overlay scrollers, like the app's own windows
 )
 TEXTEDIT_STATE = ['~/Library/Containers/com.apple.TextEdit/Data/Library/Autosave Information',
                   '~/Library/Containers/com.apple.TextEdit/Data/Library/Saved Application State/com.apple.TextEdit.savedState']

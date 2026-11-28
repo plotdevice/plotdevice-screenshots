@@ -920,6 +920,12 @@ def launch_textedit(te):
     from AppKit import NSFileManager, NSFileExtensionHidden
     subprocess.run(['killall', 'TextEdit'], capture_output=True)
     settle(2)
+    if not os.path.isdir(os.path.expanduser('~/Library/Containers/com.apple.TextEdit')):
+        # preferences written before its first launch never reach its sandbox container
+        subprocess.run(['open', '-g', '-a', 'TextEdit'])
+        settle(5)
+        subprocess.run(['killall', 'TextEdit'], capture_output=True)
+        settle(2)
     for state in TEXTEDIT_STATE:
         shutil.rmtree(os.path.expanduser(state), ignore_errors=True)
     for key, val in dict(TEXTEDIT_DEFAULTS, RichText=bool(te.get('rich'))).items():
@@ -956,9 +962,8 @@ def shoot_textedit(shot, appearance, scr, found):
     osa('set frontmost to true', 'TextEdit')
     settle(1)
 
-    # a document opened from a file still checks its spelling, so turn that off in its own menu
     spelling = 'menu item "Check Spelling While Typing" of menu 1 of menu item "Spelling and Grammar" of menu 1 of menu bar item "Edit" of menu bar 1'
-    info['spelling'] = osa('if value of attribute "AXMenuItemMarkChar" of %s is not missing value then click %s' % (spelling, spelling), 'TextEdit')
+    info['spelling'] = osa('value of attribute "AXMenuItemMarkChar" of %s' % spelling, 'TextEdit') # just a record: clicking it leaves the scroller expanded
 
     if te.get('paste'):
         with open(os.path.join(MANUAL, te['paste']), encoding='utf-8') as f:
@@ -980,6 +985,7 @@ def shoot_textedit(shot, appearance, scr, found):
     info['position'] = osa('set position of window 1 to {%d, %d}' % (left, top), 'TextEdit')
     info['size'] = osa('set size of window 1 to {%d, %d}' % (w, h), 'TextEdit')
     subprocess.run(['open', '-a', 'TextEdit']) # make it the active app (system events' frontmost doesn't always)
+    info['raise'] = osa('perform action "AXRaise" of window 1', 'TextEdit') # and its document the key window
     settle(2)
     place_pointer(None, scr, found, {})
 

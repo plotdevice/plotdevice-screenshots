@@ -1018,6 +1018,12 @@ def shoot_textedit(shot, appearance, scr, found):
         x0, y0 = min(f[0] for f in frames) - MARGIN, min(f[1] for f in frames) - MARGIN
         x1, y1 = max(f[0] + f[2] for f in frames) + MARGIN, max(f[1] + f[3] for f in frames) + MARGIN
 
+    # what had focus at the moment of the grab
+    front = subprocess.run(['osascript', '-e', 'tell application "System Events" to get name of first process whose frontmost is true'], capture_output=True, text=True)
+    info['frontmost'] = front.stdout.strip() or front.stderr.strip()
+    info['main'] = osa('get value of attribute "AXMain" of window 1', 'TextEdit')
+    info['focused'] = osa('get value of attribute "AXFocused" of window 1', 'TextEdit')
+
     pad = [x0, H - y1, x1 - x0, y1 - y0] # back to cocoa coordinates for the backdrop
     rect = global_rect(found, pad, 0)
     bg = backdrop(pad, 'white')

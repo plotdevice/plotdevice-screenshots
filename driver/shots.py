@@ -18,7 +18,8 @@ Shot keys:
   editor    {top: first visible line, cursor: [line, col], select: [[l1, c1], [l2, c2]]}
   sheet     {kind: image|movie, settings: {...}, where: folder} to open an export sheet
   menu      {bar: title, item: title} to open a menu bar menu and highlight an item (the menu bar &
-            menu are grabbed apart from the window and composited onto it by matte.py)
+            menu are grabbed apart from the window and composited onto it by matte.py), or with
+            through: the last menu bar title to include, to grab just the menu bar & open menus
   pdf       true to also save what Edit > Copy Image As PDF provides (to pdf/<name>.pdf)
   probe_menu  {bar: title, remove: title fragment}: an experiment that logs the menu's items rather than grabbing
   probe_context  true for an experiment that logs the context menus of the window's views rather than grabbing
@@ -745,6 +746,42 @@ def capture_menu(shot, name, win, scr, found, info, ctrl):
     screen's edge. matte.py lines the menu bar's left end up with the window's left edge.
     """
     from AppKit import NSColor, NSScreen
+    if shot['menu'].get('through'):
+        # just the menu bar & its open menus (as for textedit), with the window moved clear but still key
+        menu = shot['menu']
+        f = on_main(win.frame)
+        sx, sy, sw, sh = scr['frame']
+        H = found[0]['frame'][3]
+        on_main(lambda: win.setFrameOrigin_((sx + sw - f.size.width - 20, sy + 20)))
+        on_main(lambda: win.makeKeyAndOrderFront_(None))
+        settle(1)
+        click = open_menu(menu)
+        first = frame_of(osa('get {position, size} of menu bar item "%s" of menu bar 1' % menu['bar']))
+        last = frame_of(osa('get {position, size} of menu bar item "%s" of menu bar 1' % menu['through']))
+        menus = menu_windows()
+        close_menu(click)
+        info['menu'] = dict(bar=first, through=last, menus=menus)
+        if first is None or last is None:
+            raise RuntimeError('menu bar item not found: %r' % menu)
+        x0, y0 = first[0] - 8, first[1]
+        x1 = max([last[0] + last[2] + 8] + [m[0] + m[2] + MARGIN for m in menus])
+        y1 = max([first[1] + first[3]] + [m[1] + m[3] + MARGIN for m in menus])
+        pad = [x0, H - y1, x1 - x0, y1 - y0] # back to cocoa coordinates for the backdrop
+        rect = global_rect(found, pad, 0)
+        bg = backdrop(pad, 'white')
+        ok = True
+        for color in ('white', 'black'):
+            on_main(lambda: bg.setBackgroundColor_(getattr(NSColor, color + 'Color')()))
+            on_main(lambda: win.makeKeyAndOrderFront_(None))
+            settle(1)
+            click = open_menu(menu)
+            ok = grab(os.path.join(OUT, 'raw', '%s@%s.png' % (name, color)), rect) and ok
+            close_menu(click)
+        on_main(bg.close)
+        results.append(dict(name=name, ok=ok, **info))
+        log('captured' if ok else 'FAILED', name)
+        return
+
     plain = {k: v for k, v in shot.items() if k != 'menu'}
     capture(plain, name, win, scr, found, info, ctrl)
 

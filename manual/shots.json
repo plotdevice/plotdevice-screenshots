@@ -546,5 +546,25 @@
   "appearances": [
    "light"
   ]
+ },
+ {
+  "name": "color-proof-menu",
+  "script": "color-lines/Stripes.pv",
+  "content": [
+   609,
+   476
+  ],
+  "split": 275,
+  "output": 350,
+  "menu": {
+   "bar": "View",
+   "item": "Proof Colors",
+   "through": "View"
+  },
+  "appearances": [
+   "light",
+   "dark"
+  ],
+  "install": []
  }
 ]

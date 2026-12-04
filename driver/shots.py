@@ -15,7 +15,8 @@ Shot keys:
   seed      seed for the script's random() calls, so shots of the same script draw the same thing
   frames    stop an animation once it reaches this frame
   assets    {destination: path within manual/} files to put in place before running
-  editor    {top: first visible line, cursor: [line, col], select: [[l1, c1], [l2, c2]]}
+  editor    {top: first visible line, cursor: [line, col], select: [[l1, c1], [l2, c2]],
+            unfocus: true to then click the canvas, leaving the caret drawn but the editor unfocused}
   sheet     {kind: image|movie, settings: {...}, where: folder} to open an export sheet
   menu      {bar: title, item: title} to open a menu bar menu and highlight an item (the menu bar &
             menu are grabbed apart from the window and composited onto it by matte.py), or with
@@ -485,6 +486,32 @@ def scroll_canvas(ctrl, pt):
         return [v.origin.x, v.origin.y]
     return on_main(scrolling)
 
+def click_canvas(ctrl, found):
+    """Click the middle of the canvas pane so the editor loses focus (and its active-line highlight)"""
+    import Quartz as Q
+    def where():
+        view = ctrl.graphicsView.enclosingScrollView() or ctrl.graphicsView
+        b = view.bounds()
+        p = view.convertPoint_toView_((b.origin.x + b.size.width / 2, b.origin.y + b.size.height / 2), None)
+        s = view.window().convertPointToScreen_(p)
+        return s.x, s.y
+    x, y = on_main(where)
+    pt = (x, found[0]['frame'][3] - y) # screencapture's top-left coordinates
+    Q.CGWarpMouseCursorPosition(pt)
+    for kind in (Q.kCGEventLeftMouseDown, Q.kCGEventLeftMouseUp):
+        Q.CGEventPost(Q.kCGHIDEventTap, Q.CGEventCreateMouseEvent(None, kind, pt, Q.kCGMouseButtonLeft))
+    settle(1)
+
+    # fall back on handing the canvas focus directly if the click didn't
+    win = on_main(ctrl.window)
+    clicked = type(on_main(win.firstResponder)).__name__
+    if on_main(win.firstResponder) is not ctrl.graphicsView:
+        on_main(lambda: win.makeFirstResponder_(ctrl.graphicsView))
+        settle(0.5)
+    state = js(ctrl, "var ed = ace.edit('editor'); JSON.stringify({active_line: ed.getHighlightActiveLine(), "
+                     "hidden_caret: document.querySelector('.ace_cursor-layer').classList.contains('ace_hidden-cursors')})")
+    return dict(after_click=clicked, now=type(on_main(win.firstResponder)).__name__, editor=state)
+
 def set_timestamp(ctrl, stamp):
     """Replace the output pane's run timestamp, keeping its styling"""
     import re
@@ -530,6 +557,8 @@ def shoot(shot, appearance, scr, found):
         return
     if shot.get('editor'):
         info['editor'] = editor_state(ctrl, shot['editor'])
+        if shot['editor'].get('unfocus'):
+            info['unfocus'] = click_canvas(ctrl, found)
     else:
         # focus the canvas so the editor shows no caret
         js(ctrl, "ace.edit('editor').blur()")

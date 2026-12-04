@@ -32,6 +32,7 @@ Shot keys:
   hover_title  true to leave the pointer over the window's title (showing its chevron)
   zoom      the canvas's zoom level (1.0 is 100%)
   scroll    [x, y] of the canvas point to scroll to the pane's top-left
+  timestamp the text to show in place of the run's timestamp in the output pane
   prefs     true to shoot the preferences window instead of a document
   viewer    a script within manual/scripts to run with the command line tool, shooting its window
             from that process (PD_SHOTS_MODE=viewer) rather than the app's
@@ -165,7 +166,7 @@ def virtual():
             if desc.respondsToSelector_(sel):
                 getattr(desc, sel.replace(':', '_'))(dispatch_get_main_queue())
                 break
-        desc.setName_('pd-shots')
+        desc.setName_('Built-in Retina Display') # shown in View > Proof Colors
         desc.setMaxPixelsWide_(3840)
         desc.setMaxPixelsHigh_(2400)
         desc.setSizeInMillimeters_((520, 325))
@@ -479,6 +480,18 @@ def scroll_canvas(ctrl, pt):
         return [v.origin.x, v.origin.y]
     return on_main(scrolling)
 
+def set_timestamp(ctrl, stamp):
+    """Replace the output pane's run timestamp, keeping its styling"""
+    import re
+    def replacing():
+        ts = ctrl.outputView.textStorage()
+        m = re.search(r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d', ts.string())
+        if m is None:
+            return 'no timestamp in %r' % ts.string()[:60]
+        ts.replaceCharactersInRange_withString_((m.start(), m.end() - m.start()), stamp)
+        return ts.string()[:60]
+    return on_main(replacing)
+
 def shoot(shot, appearance, scr, found):
     name = shot['name'] + ('-dark' if appearance == 'dark' else '')
     for dest, src in shot.get('assets', {}).items():
@@ -501,6 +514,8 @@ def shoot(shot, appearance, scr, found):
             on_main(ctrl.stopScript)
             info['stopped_at'] = ctrl.vm._meta.frame
         settle(shot.get('settle', 3))
+    if shot.get('timestamp'):
+        info['timestamp'] = set_timestamp(ctrl, shot['timestamp'])
     if shot.get('probe_context'):
         # an experiment: right-click each part of the window and log the context menus (before the editor is frozen)
         info['context_menus'] = probe_context(ctrl, win, found)

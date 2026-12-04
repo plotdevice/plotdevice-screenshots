@@ -568,7 +568,7 @@
   "install": []
  },
  {
-  "name": "homepage-logo",
+  "name": "homepage-logo-h296",
   "script": "homepage-logo/PlotDevice.pv",
   "content": [
    545,
@@ -578,8 +578,464 @@
   "output": 255,
   "scroll": [
    20,
-   1
+   2.0
   ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
+  "timestamp": "2027-01-01 10:15:00",
+  "appearances": [
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "homepage-logo-h295",
+  "script": "homepage-logo/PlotDevice.pv",
+  "content": [
+   545,
+   295
+  ],
+  "split": 248,
+  "output": 254,
+  "scroll": [
+   20,
+   2.5
+  ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
+  "timestamp": "2027-01-01 10:15:00",
+  "appearances": [
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "homepage-logo-h294",
+  "script": "homepage-logo/PlotDevice.pv",
+  "content": [
+   545,
+   294
+  ],
+  "split": 248,
+  "output": 253,
+  "scroll": [
+   20,
+   3.0
+  ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
+  "timestamp": "2027-01-01 10:15:00",
+  "appearances": [
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "homepage-logo-h293",
+  "script": "homepage-logo/PlotDevice.pv",
+  "content": [
+   545,
+   293
+  ],
+  "split": 248,
+  "output": 252,
+  "scroll": [
+   20,
+   3.5
+  ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
+  "timestamp": "2027-01-01 10:15:00",
+  "appearances": [
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "homepage-logo-h292",
+  "script": "homepage-logo/PlotDevice.pv",
+  "content": [
+   545,
+   292
+  ],
+  "split": 248,
+  "output": 251,
+  "scroll": [
+   20,
+   4.0
+  ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
+  "timestamp": "2027-01-01 10:15:00",
+  "appearances": [
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "homepage-logo-h291",
+  "script": "homepage-logo/PlotDevice.pv",
+  "content": [
+   545,
+   291
+  ],
+  "split": 248,
+  "output": 250,
+  "scroll": [
+   20,
+   4.5
+  ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
+  "timestamp": "2027-01-01 10:15:00",
+  "appearances": [
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "homepage-logo-h290",
+  "script": "homepage-logo/PlotDevice.pv",
+  "content": [
+   545,
+   290
+  ],
+  "split": 248,
+  "output": 249,
+  "scroll": [
+   20,
+   5.0
+  ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
+  "timestamp": "2027-01-01 10:15:00",
+  "appearances": [
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "homepage-logo-h289",
+  "script": "homepage-logo/PlotDevice.pv",
+  "content": [
+   545,
+   289
+  ],
+  "split": 248,
+  "output": 248,
+  "scroll": [
+   20,
+   5.5
+  ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
+  "timestamp": "2027-01-01 10:15:00",
+  "appearances": [
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "homepage-logo-h288",
+  "script": "homepage-logo/PlotDevice.pv",
+  "content": [
+   545,
+   288
+  ],
+  "split": 248,
+  "output": 247,
+  "scroll": [
+   20,
+   6.0
+  ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
+  "timestamp": "2027-01-01 10:15:00",
+  "appearances": [
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "homepage-logo-h287",
+  "script": "homepage-logo/PlotDevice.pv",
+  "content": [
+   545,
+   287
+  ],
+  "split": 248,
+  "output": 246,
+  "scroll": [
+   20,
+   6.5
+  ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
+  "timestamp": "2027-01-01 10:15:00",
+  "appearances": [
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "homepage-logo-h286",
+  "script": "homepage-logo/PlotDevice.pv",
+  "content": [
+   545,
+   286
+  ],
+  "split": 248,
+  "output": 245,
+  "scroll": [
+   20,
+   7.0
+  ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
+  "timestamp": "2027-01-01 10:15:00",
+  "appearances": [
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "homepage-logo-h285",
+  "script": "homepage-logo/PlotDevice.pv",
+  "content": [
+   545,
+   285
+  ],
+  "split": 248,
+  "output": 244,
+  "scroll": [
+   20,
+   7.5
+  ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
+  "timestamp": "2027-01-01 10:15:00",
+  "appearances": [
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "homepage-logo-h284",
+  "script": "homepage-logo/PlotDevice.pv",
+  "content": [
+   545,
+   284
+  ],
+  "split": 248,
+  "output": 243,
+  "scroll": [
+   20,
+   8.0
+  ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
+  "timestamp": "2027-01-01 10:15:00",
+  "appearances": [
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "homepage-logo-h283",
+  "script": "homepage-logo/PlotDevice.pv",
+  "content": [
+   545,
+   283
+  ],
+  "split": 248,
+  "output": 242,
+  "scroll": [
+   20,
+   8.5
+  ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
+  "timestamp": "2027-01-01 10:15:00",
+  "appearances": [
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "homepage-logo-h282",
+  "script": "homepage-logo/PlotDevice.pv",
+  "content": [
+   545,
+   282
+  ],
+  "split": 248,
+  "output": 241,
+  "scroll": [
+   20,
+   9.0
+  ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
+  "timestamp": "2027-01-01 10:15:00",
+  "appearances": [
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "homepage-logo-h281",
+  "script": "homepage-logo/PlotDevice.pv",
+  "content": [
+   545,
+   281
+  ],
+  "split": 248,
+  "output": 240,
+  "scroll": [
+   20,
+   9.5
+  ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
+  "timestamp": "2027-01-01 10:15:00",
+  "appearances": [
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "homepage-logo-h280",
+  "script": "homepage-logo/PlotDevice.pv",
+  "content": [
+   545,
+   280
+  ],
+  "split": 248,
+  "output": 239,
+  "scroll": [
+   20,
+   10.0
+  ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
+  "timestamp": "2027-01-01 10:15:00",
+  "appearances": [
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "homepage-logo-h279",
+  "script": "homepage-logo/PlotDevice.pv",
+  "content": [
+   545,
+   279
+  ],
+  "split": 248,
+  "output": 238,
+  "scroll": [
+   20,
+   10.5
+  ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
+  "timestamp": "2027-01-01 10:15:00",
+  "appearances": [
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "homepage-logo-h278",
+  "script": "homepage-logo/PlotDevice.pv",
+  "content": [
+   545,
+   278
+  ],
+  "split": 248,
+  "output": 237,
+  "scroll": [
+   20,
+   11.0
+  ],
+  "editor": {
+   "cursor": [
+    16,
+    0
+   ]
+  },
   "timestamp": "2027-01-01 10:15:00",
   "appearances": [
    "dark"

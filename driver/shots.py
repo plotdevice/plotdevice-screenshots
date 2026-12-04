@@ -301,7 +301,12 @@ def editor_state(ctrl, ed):
         parts.append('ed.focus(); ed.renderer.$cursorLayer.setBlinking(false)') # a steady caret
     else:
         parts.append('ed.blur()')
-    parts.append('ed.renderer.updateFull(true); "ok"')
+    parts.append('ed.renderer.updateFull(true)')
+
+    # how far the last line's bottom sits above the editor's (negative once the output pane covers it)
+    parts.append("var lines = document.querySelectorAll('.ace_text-layer .ace_line')")
+    parts.append("var last = lines[lines.length - 1].getBoundingClientRect(), box = document.getElementById('editor').getBoundingClientRect()")
+    parts.append("JSON.stringify({line_height: ed.renderer.lineHeight, last_line: ed.session.getLength(), clearance: box.bottom - last.bottom})")
     return js(ctrl, '; '.join(parts))
 
 def open_menu(menu, app=None):

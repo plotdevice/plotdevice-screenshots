@@ -174,6 +174,12 @@ def virtual():
         desc.setProductID_(0x5044)
         desc.setVendorID_(0x5053)
         desc.setSerialNum_(1)
+
+        # display p3's primaries (the default is srgb's), so windows are composited & grabbed in p3
+        desc.setRedPrimary_((0.680, 0.320))
+        desc.setGreenPrimary_((0.265, 0.690))
+        desc.setBluePrimary_((0.150, 0.060))
+        desc.setWhitePoint_((0.3127, 0.3290))
         vd = Display.alloc().initWithDescriptor_(desc)
         if vd is None:
             return None, False

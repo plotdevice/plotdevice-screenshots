@@ -25,13 +25,17 @@ def matte(white, black):
     rgb = np.where(a[..., None] > 0, b / np.maximum(a[..., None], 1e-6), 0).clip(0, 255)
     return rgb, a
 
-def save(rgb, a, path):
+def save(rgb, a, path, icc=None):
     img = Image.fromarray(np.dstack([rgb, a * 255]).round().astype(np.uint8), 'RGBA')
     bbox = Image.fromarray(((a * 255) > 2).astype(np.uint8) * 255).getbbox() # trim to the faintest visible shadow
     if bbox:
         img = img.crop(bbox)
-    img.save(path, optimize=True)
+    img.save(path, optimize=True, icc_profile=icc) # keep the display's profile from the grab
     return img.size
+
+def profile(grab):
+    """The ICC profile screencapture embedded in a grab (the display's), or None"""
+    return Image.open(grab).info.get('icc_profile')
 
 def composite(raw, name):
     """Lay a menu bar layer over a window's grab, with the bar starting at the window's left edge"""
@@ -81,7 +85,7 @@ if sys.argv[1] == '--outline':
 
         # grow the flat window's (soft) alpha by a pixel so the antialiased corners survive
         a = a * grey_dilation(a_flat, footprint=disk)
-        print('outlined', name, save(rgb, a, os.path.join(out, name + '.png')), flush=True)
+        print('outlined', name, save(rgb, a, os.path.join(out, name + '.png'), profile(shadowed[0])), flush=True)
 else:
     raw, out = sys.argv[1:3]
     os.makedirs(out, exist_ok=True)
@@ -94,4 +98,4 @@ else:
         except ValueError as e:
             print(name, e, flush=True)
             continue
-        print('matted', name, save(rgb, a, os.path.join(out, name + '.png')), flush=True)
+        print('matted', name, save(rgb, a, os.path.join(out, name + '.png'), profile(white)), flush=True)

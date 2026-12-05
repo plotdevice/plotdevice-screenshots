@@ -1,0 +1,41 @@
+name: pattern-seam
+# does coregraphics still tear image patterns in antialiased shapes, and does the speck workaround hold?
+# (the probes' canonical copies live in plotdevice's _cc/qa/pattern-seam)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/pattern-seam.yml
+      - probes/pattern-seam/**
+
+jobs:
+  probe:
+    name: probe on ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26, xcode-27]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: run the probes
+        working-directory: probes/pattern-seam
+        run: |
+          sw_vers
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q pyobjc-framework-Quartz==12.2.2 numpy scipy
+          OUT="$RUNNER_TEMP/pattern-seam/${{ matrix.runner }}"
+          mkdir -p "$OUT"
+          sw_vers > "$OUT/sw_vers.txt"
+          "$RUNNER_TEMP/venv/bin/python" -u sweep.py macpaint-tile.png 300 2>&1 | tee "$OUT/sweep.txt"
+          "$RUNNER_TEMP/venv/bin/python" -u speck-questions.py macpaint-tile.png "$OUT" 2>&1 | tee "$OUT/speck-questions.txt"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pattern-seam-${{ matrix.runner }}
+          path: ${{ runner.temp }}/pattern-seam
+          retention-days: 14

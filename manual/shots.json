@@ -568,6 +568,49 @@
   "install": []
  },
  {
+  "name": "color-proof-menu-full",
+  "script": "color-lines/Stripes.pv",
+  "content": [
+   609,
+   476
+  ],
+  "split": 275,
+  "output": 350,
+  "menu": {
+   "bar": "View",
+   "item": "Proof Colors",
+   "through": "View",
+   "left": true
+  },
+  "appearances": [
+   "light",
+   "dark"
+  ],
+  "install": []
+ },
+ {
+  "name": "color-proof-menu-compact",
+  "script": "color-lines/Stripes.pv",
+  "content": [
+   609,
+   476
+  ],
+  "split": 275,
+  "output": 350,
+  "menu": {
+   "bar": "View",
+   "item": "Proof Colors",
+   "through": "View",
+   "left": true,
+   "compact": true
+  },
+  "appearances": [
+   "light",
+   "dark"
+  ],
+  "install": []
+ },
+ {
   "name": "homepage-logo",
   "script": "homepage-logo/PlotDevice.pv",
   "content": [

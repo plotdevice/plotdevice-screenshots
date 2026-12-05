@@ -21,6 +21,8 @@ Shot keys:
   menu      {bar: title, item: title} to open a menu bar menu and highlight an item (the menu bar &
             menu are grabbed apart from the window and composited onto it by matte.py), or with
             through: the last menu bar title to include, to grab just the menu bar & open menus
+            (from the bar title, or from the screen's left edge with left: true; compact: true also
+            shortens the screen until the open submenu slides up level with its parent menu)
   pdf       true to also save what Edit > Copy Image As PDF provides (to pdf/<name>.pdf)
   probe_menu  {bar: title, remove: title fragment}: an experiment that logs the menu's items rather than grabbing
   probe_context  true for an experiment that logs the context menus of the window's views rather than grabbing
@@ -793,6 +795,72 @@ def menu_windows():
             out.append([b['X'], b['Y'], b['Width'], b['Height']])
     return out
 
+def set_screen_height(h):
+    """Give the virtual display a 2x mode h points tall, switch to it, and return the screens afterward"""
+    import objc
+    import Quartz as Q
+    Settings = objc.lookUpClass('CGVirtualDisplaySettings')
+    Mode = objc.lookUpClass('CGVirtualDisplayMode')
+    vd = next(k for k in keep if k.respondsToSelector_('applySettings:'))
+    def applying():
+        settings = Settings.alloc().init()
+        settings.setHiDPI_(1)
+        settings.setModes_([Mode.alloc().initWithWidth_height_refreshRate_(w, hh, 60) for w, hh in ((2880, 2 * h), (1440, h))])
+        return bool(vd.applySettings_(settings))
+    applied = on_main(applying)
+    did = int(vd.displayID())
+    err = None
+    for m, i in hidpi_modes(did):
+        if i['w'] == 1440 and i['h'] == h and i['pw'] == 2880:
+            err = Q.CGDisplaySetDisplayMode(did, m, None)
+            break
+    settle(3)
+    now = mode_info(Q.CGDisplayCopyDisplayMode(did))
+    if now['h'] != h:
+        log('screen height', h, 'not applied', dict(applied=applied, err=err, now=now))
+    return screens()
+
+def fit_submenu(menu, win, scr_id, info):
+    """Shorten the virtual display until AppKit slides the open submenu up level with its parent menu.
+
+    A submenu that doesn't fit below its parent item is moved up just far enough to fit, so its offset
+    from the parent menu's top shrinks a point for every point the screen loses; one measured try gives
+    the height to aim for. A submenu that gets shorter (scroll arrows) means the screen is too short.
+    """
+    def measure(h=None):
+        found = screens() if h is None else set_screen_height(h)
+        scr = next(s for s in found if s['id'] == scr_id)
+        sx, sy, sw, sh = scr['frame']
+        f = on_main(win.frame)
+        on_main(lambda: win.setFrameOrigin_((sx + sw - f.size.width - 20, sy + 20)))
+        on_main(lambda: win.makeKeyAndOrderFront_(None))
+        settle(1)
+        click = open_menu(menu)
+        menus = sorted(menu_windows())
+        close_menu(click)
+        if len(menus) < 2:
+            raise RuntimeError('expected a menu & its submenu, found %r' % menus)
+        parent, sub = menus[0], menus[-1] # the parent menu sits left of its submenu
+        bottom = found[0]['frame'][3] - sy # the screen's bottom edge in top-left coordinates
+        m = dict(screen=sh, offset=sub[1] - parent[1], sub_h=sub[3], gap=bottom - (sub[1] + sub[3]))
+        log('fit_submenu', json.dumps(m))
+        return m, scr, found
+
+    natural, scr, found = measure()
+    tries = [natural]
+    h = int(natural['screen'] - natural['gap'] + 20) # 20pt shorter than the submenu needs: it should move up
+    for _ in range(6):
+        m, scr, found = measure(h)
+        tries.append(dict(m, tried=h))
+        if m['sub_h'] < natural['sub_h'] - 0.5:
+            h += 1 # too short: the submenu scrolls
+        elif m['offset'] > 0.5:
+            h -= max(1, int(m['offset'])) # still below the parent's top: lose that much more
+        else:
+            break
+    info['fit_submenu'] = dict(height=h, tries=tries)
+    return scr, found
+
 def capture_menu(shot, name, win, scr, found, info, ctrl):
     """Grab the window and the menu bar (with its open menu) separately, for matte.py to composite.
 
@@ -804,6 +872,13 @@ def capture_menu(shot, name, win, scr, found, info, ctrl):
     if shot['menu'].get('through'):
         # just the menu bar & its open menus (as for textedit), with the window moved clear but still key
         menu = shot['menu']
+        height = scr['frame'][3]
+        if menu.get('compact'):
+            try:
+                scr, found = fit_submenu(menu, win, scr['id'], info)
+            except Exception:
+                set_screen_height(int(height))
+                raise
         f = on_main(win.frame)
         sx, sy, sw, sh = scr['frame']
         H = found[0]['frame'][3]
@@ -818,9 +893,10 @@ def capture_menu(shot, name, win, scr, found, info, ctrl):
         info['menu'] = dict(bar=first, through=last, menus=menus)
         if first is None or last is None:
             raise RuntimeError('menu bar item not found: %r' % menu)
-        x0, y0 = first[0] - 8, first[1]
+        x0, y0 = (sx if menu.get('left') else first[0] - 8), first[1] # left: from the screen's edge (the apple menu on)
         x1 = max([last[0] + last[2] + 8] + [m[0] + m[2] + MARGIN for m in menus])
         y1 = max([first[1] + first[3]] + [m[1] + m[3] + MARGIN for m in menus])
+        y1 = min(y1, H - sy) # nothing below the screen's bottom edge can be grabbed (a compact screen ends close to the submenu)
         pad = [x0, H - y1, x1 - x0, y1 - y0] # back to cocoa coordinates for the backdrop
         rect = global_rect(found, pad, 0)
         bg = backdrop(pad, 'white')
@@ -833,6 +909,8 @@ def capture_menu(shot, name, win, scr, found, info, ctrl):
             ok = grab(os.path.join(OUT, 'raw', '%s@%s.png' % (name, color)), rect) and ok
             close_menu(click)
         on_main(bg.close)
+        if menu.get('compact'):
+            set_screen_height(int(height)) # back to the height the other shots use
         results.append(dict(name=name, ok=ok, **info))
         log('captured' if ok else 'FAILED', name)
         return

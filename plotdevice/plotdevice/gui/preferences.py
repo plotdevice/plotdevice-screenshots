@@ -87,7 +87,7 @@ def possibleToolLocations():
     out, _ = Popen(['dscl', '.', '-read', userdir, 'UserShell'], stdout=PIPE, text=True).communicate()
     shell = out.replace('UserShell:', '').strip()
 
-    # read the login shell's exported environment (env prints it the same way for every shell)
+    # read the login shell's exported environment (using env for consistency)
     shell_env = {}
     if shell:
         out, _ = Popen([shell, '-l'], stdout=PIPE, stderr=PIPE, stdin=PIPE, text=True).communicate('/usr/bin/env')
@@ -97,7 +97,7 @@ def possibleToolLocations():
                 shell_env[name] = value
     path_dirs = [d.rstrip('/') for d in shell_env.get('PATH', '').split(':') if d]
 
-    # offer the usual bin dirs first if they're on the PATH, then any other writable PATH dir
+    # place the usual bin dirs first if they're on the PATH, then add any other writable PATH dir
     home = os.environ['HOME']
     usual = [shell_env.get('XDG_BIN_HOME', home + '/.local/bin').rstrip('/'), home + '/bin', '/usr/local/bin']
     on_path = [d for d in usual if d in path_dirs]

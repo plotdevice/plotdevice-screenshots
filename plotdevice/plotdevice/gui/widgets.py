@@ -304,7 +304,7 @@ class DashboardController(NSObject):
     def updateInterface(self):
         params = self.script.vm.params
         for name, widget in self.rows.items():
-            # drop rows for removed vars and for vars whose type changed (their controls can't be reconfigured)
+            # drop rows for vars that were removed or had their type changed
             if name not in params or params[name].type is not widget.type:
                 widget.removeFromSuperview()
                 if widget.type is TEXT:
@@ -332,11 +332,10 @@ class DashboardController(NSObject):
             label_w = max([v.label_w for v in self.rows.values()])
             button_w = max([v.button_w for v in self.rows.values()])
             num_w = max([v.num_w for v in self.rows.values()])
-            ch = len(self.rows) * 30 + 15 # 10pt below a button, which hangs 5pt below its row
+            ch = len(self.rows) * 30 + 15
             pw = label_w + 15 + max(button_w, 200) + num_w
             col = label_w + 15
 
-            # size the content rather than the frame so the title bar's height doesn't eat the margin
             self.panel.setContentMinSize_( (pw, ch))
             self.panel.setContentMaxSize_( (pw * 5, ch))
             ph = self.panel.frameRectForContentRect_(((0, 0), (pw, ch))).size.height
@@ -518,7 +517,10 @@ class ExportSheet(NSObject):
         exportPanel.setPrompt_("Export")
         exportPanel.setCanSelectHiddenExtension_(True)
         exportPanel.setShowsTagField_(False)
-        exportPanel.setAllowedFileTypes_([format])
+        allowed = [format]
+        if kind == 'movie' and self.movie['codec'] in (HEVC, H264):
+            allowed.append('mp4') # the container follows the name
+        exportPanel.setAllowedFileTypes_(allowed)
         exportPanel.setAccessoryView_(accessory)
         self.exportPanel = exportPanel
 
@@ -711,7 +713,10 @@ class ExportSheet(NSObject):
     @IBAction
     def movieFormatChanged_(self, sender):
         format = self.formats['movie'][sender.indexOfSelectedItem()]
-        self.exportPanel.setAllowedFileTypes_([format])
+        allowed = [format]
+        if self.codecs[sender.indexOfSelectedItem()] in (HEVC, H264):
+            allowed.append('mp4')
+        self.exportPanel.setAllowedFileTypes_(allowed)
         is_gif = format=='gif'
         self.movieLoop.setState_(NSOnState if is_gif else NSOffState)
         self.movieLoop.setEnabled_(is_gif)

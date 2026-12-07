@@ -237,13 +237,13 @@ class ColorMixin(Grob):
     def _get_fill(self):
         return self._fillcolor
     def _set_fill(self, *args):
-        self._fillcolor = None if args[0] is None else _ctx._color_arg(args, {}, 'fill') # as fill() reads it
+        self._fillcolor = None if args[0] is None else _ctx._color_arg(args, for_command='fill')
     fill = property(_get_fill, _set_fill)
 
     def _get_stroke(self):
         return self._strokecolor
     def _set_stroke(self, *args):
-        self._strokecolor = None if args[0] is None else _ctx._color_arg(args, {}, 'stroke') # as stroke() reads it
+        self._strokecolor = None if args[0] is None else _ctx._color_arg(args, for_command='stroke')
     stroke = property(_get_stroke, _set_stroke)
 
 class TransformMixin(Grob):
@@ -375,7 +375,7 @@ class StyleMixin(Grob):
         spec = dict(self.stylesheet._styles.get( opts.get('style'), {} ))
         spec.update(fontspec(*fontargs, **fontopts))
         if 'fill' in opts:
-            fill = _ctx._color_arg((opts['fill'],), {}, 'fill') # as fill() reads it
+            fill = _ctx._color_arg((opts['fill'],), for_command='fill')
             spec['fill'] = fill if isinstance(fill, Pattern) else Color(fill) # text takes a gradient's first color
         return spec
 

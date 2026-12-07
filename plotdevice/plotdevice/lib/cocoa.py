@@ -12,12 +12,14 @@ from Quartz import CALayer, CGAffineTransformConcat, CGAffineTransformInvert, CG
                    CGContextBeginPath, CGContextBeginTransparencyLayer, CGContextBeginTransparencyLayerWithRect, \
                    CGContextClearRect, CGContextClip, CGContextClipToMask, CGContextClipToRect, CGContextConcatCTM, \
                    CGContextDrawImage, CGContextDrawLayerInRect, CGContextDrawPath, CGContextEndPage, \
-                   CGContextEndTransparencyLayer, CGContextEOClip, CGContextFlush, CGContextGetClipBoundingBox, \
+                   CGContextEndTransparencyLayer, CGContextEOClip, CGContextFillRect, CGContextFlush, \
+                   CGContextGetClipBoundingBox, \
                    CGContextGetCTM, CGContextGetPathBoundingBox, CGContextReplacePathWithStrokedPath, \
                    CGContextRestoreGState, CGContextSaveGState, CGContextScaleCTM, CGContextSetAlpha, \
                    CGContextSetBlendMode, CGContextSetFillColorWithColor, CGContextSetInterpolationQuality, \
                    CGContextSetLineCap, CGContextSetLineDash, CGContextSetLineJoin, CGContextSetLineWidth, \
-                   CGContextSetRenderingIntent, CGContextSetShadowWithColor, CGContextSetStrokeColorWithColor, \
+                   CGContextSetPatternPhase, CGContextSetRenderingIntent, CGContextSetShadowWithColor, \
+                   CGContextSetStrokeColorWithColor, \
                    CGContextTranslateCTM, CGDataConsumerCreateWithCFData, CGImageCreateCopyWithColorSpace, \
                    CGImageDestinationAddImage, CGImageDestinationCreateWithData, CGImageDestinationFinalize, \
                    CGImageDestinationSetProperties, CGImageGetBitsPerComponent, CGImageGetBitsPerPixel, \
@@ -56,7 +58,7 @@ from AppKit import NSAlert, NSAlternateKeyMask, NSApp, NSAppearance, NSAppearanc
                    NSCompositeCopy, NSCompositeSourceOver, NSContentsCellMask, NSCriticalAlertStyle, NSCursor, \
                    NSCurveToBezierPathElement, NSDeviceCMYKColorSpace, NSDeviceIndependentModifierFlagsMask, \
                    NSDeviceRGBColorSpace, NSDocument, NSDocumentController, NSDragOperationCopy, NSEventTypeKeyDown, \
-                   NSFindPboard, NSFixedPitchFontMask, NSFocusRingTypeExterior, NSFont, NSFontDescriptor, \
+                   NSFindPboard, NSFixedPitchFontMask, NSFocusRingTypeExterior, NSFont, NSFontDescriptor, NSFontFaceAttribute, \
                    NSFontManager, NSForegroundColorAttributeName, NSGIFFileType, NSGraphicsContext, \
                    NSGraphiteControlTint, NSImage, NSImageCacheNever, NSImageCompressionFactor, \
                    NSImageInterpolationHigh, NSItalicFontMask, NSJPEGFileType, NSJustifiedTextAlignment, \

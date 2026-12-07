@@ -144,7 +144,7 @@ class Color(object):
 
     @trim_zeroes
     def __repr__(self):
-        # hex in its own space (numbers if out of gamut), named if not current
+        # hex (or numbers if out of gamut) plus the space (if not current)
         r, g, b, a = self._values(RGB)
         rgb = [round(v, 3) for v in (r, g, b)] # ignores conversion noise
         in_gamut = all(0 <= v <= 1 for v in rgb)
@@ -575,24 +575,22 @@ class Pattern(object):
     def __init__(self, img, *coords, x=None, y=None, width=None, height=None):
         from .image import Image, Snapshot
         if isinstance(img, Snapshot) or hasattr(img, 'commit'):
-            notimage = "Pattern() takes an image, not a canvas (draw tiles in a `with pattern()` block instead)"
+            notimage = "Pattern() takes an image, not a canvas"
             raise DeviceError(notimage)
-        placement = {k: v for k, v in dict(x=x, y=y, width=width, height=height).items() if v is not None}
-        placed = coords or placement
-        if isinstance(img, Pattern) and not placed:
-            self._image = img._image
-        else:
-            src = img._image if isinstance(img, Pattern) else img
-            if isinstance(src, Image) and not placed:
-                self._image = src.copy() # tiled from where it would draw
-            elif isinstance(src, Snapshot):
-                self._image = Snapshot(src, *coords, **placement) # a pattern() tile, moved
-            else:
-                self._image = Image(src, *coords, **placement) # placed as image(src, ...) would be
 
         # adjustments to the tiling, applied at its origin, and a pattern() tile's size
-        self._transform = img._transform.copy() if isinstance(img, Pattern) else Transform()
-        self._size = getattr(img, '_size', None)
+        if isinstance(img, Pattern):
+            tile, self._transform, self._size = img._image, img._transform.copy(), img._size
+        else:
+            tile, self._transform, self._size = img, Transform(), None
+
+        placement = {k: v for k, v in dict(x=x, y=y, width=width, height=height).items() if v is not None}
+        if isinstance(tile, Image) and not (coords or placement):
+            self._image = tile.copy() # tiled from where it would draw
+        elif isinstance(tile, Snapshot):
+            self._image = Snapshot(tile, *coords, **placement) # a pattern() tile, moved
+        else:
+            self._image = Image(tile, *coords, **placement) # placed as image(tile, ...) would be
 
     def _get_transform(self):
         return self._transform
@@ -681,6 +679,46 @@ class Pattern(object):
             del tiles[next(iter(tiles))] # drop the oldest (zooms & animations make a new matrix every frame)
         tiles[key] = CGColorCreateWithPattern(CGColorSpaceCreatePattern(None), tile, [1.0])
         return tiles[key]
+
+    def _fill(self, port):
+        # a long-standing Core Graphics bug tears pattern fills at the first cell boundary,
+        # so add an invisible path segment to shift the damaged portion outside of the clip
+        ctm = CGContextGetCTM(port)
+        drawn = CGRectApplyAffineTransform(CGContextGetPathBoundingBox(port), ctm)
+        placed = CGAffineTransformConcat(self._image._screen_matrix, gfx._state.base_ctm)
+        tiling = CGAffineTransformConcat(tuple(self._transform.matrix), placed)
+        cell = CGRectApplyAffineTransform(((0, 0), self._size or self._image._nsImage.size()), tiling)
+        (cx, cy), (cw, ch) = clip = gfx._state.clip_box
+        x, y = drawn.origin.x - cell.size.width, drawn.origin.y + drawn.size.height / 2
+        if gfx._state.clip_depth == 0 and x >= cx: # inside a clip, the clip's box is the one that counts
+            y = min(max(y, cy + .5), cy + ch - .5)
+            CGContextAddRect(port, CGRectApplyAffineTransform(((x, y), (.02, .02)), CGAffineTransformInvert(ctm)))
+        elif gfx._state.is_rgba:
+            CGContextSaveGState(port)
+            CGContextClip(port)
+            self._tile(port, CGRectIntegral(CGRectIntersection(drawn, clip)))
+            CGContextRestoreGState(port)
+            return
+        CGContextSetFillColorWithColor(port, self.cgColor)
+        CGContextDrawPath(port, kCGPathFill)
+
+    def _tile(self, port, box, coverage=None):
+        # prevent tearing by filling an offscreen bitmap with the pattern, then drawing it to box
+        (x, y), (w, h) = box.origin, box.size
+        if w < 1 or h < 1:
+            return
+        bitmap = CGBitmapContextCreate(None, int(w), int(h), 8, 0, CGBitmapContextGetColorSpace(port),
+                                       kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host)
+        CGContextSetPatternPhase(bitmap, (-x, -y)) # align offscreen pattern cells with their destination
+        CGContextSetFillColorWithColor(bitmap, self.cgColor)
+        CGContextFillRect(bitmap, ((0, 0), (w, h)))
+        if coverage is not None:
+            CGContextSetBlendMode(bitmap, kCGBlendModeDestinationIn) # keep the pattern only where `coverage` is opaque
+            CGContextDrawImage(bitmap, ((0, 0), (w, h)), coverage)
+        CGContextSaveGState(port)
+        CGContextConcatCTM(port, CGAffineTransformInvert(CGContextGetCTM(port)))
+        CGContextDrawImage(port, box, CGBitmapContextCreateImage(bitmap))
+        CGContextRestoreGState(port)
 
     # fill() and stroke() both cache the previous canvas state by creating a _rollback attr.
     # act as a context manager if there's a fill/stroke state to revert to at the end of the block.

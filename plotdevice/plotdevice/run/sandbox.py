@@ -204,7 +204,7 @@ class Sandbox(object):
         # Reset the context state (and bind the .gfx objects as a side-effect)
         self.context._resetContext()
 
-        # give setup() & draw() the variables' current values (the module-level pass gets them from var())
+        # pass setup() & draw() the current values from the Variables panel
         if method is not None:
             for name, p in self.params.items():
                 if p.type is not context.BUTTON: # buttons don't actually create variables

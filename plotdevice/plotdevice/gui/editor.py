@@ -53,13 +53,13 @@ class DraggyWebView(WKWebView):
         return False
 
     def menuDidBeginTracking_(self, note):
-        # current webkit shows its context menu without calling willOpenMenu:withEvent:, so trim it as it opens
+        # bail out for all menus except the context menu corresponding to this window's editor
         menu, event = note.object(), NSApp().currentEvent()
-        ours = any(str(item.identifier() or '').startswith('WKMenuItemIdentifier') for item in menu.itemArray())
-        if not ours or event is None or event.window() != self.window():
+        is_editor_menu = any((item.identifier() or '').startswith('WKMenuItemIdentifier') for item in menu.itemArray())
+        if not is_editor_menu or event is None or event.window() != self.window():
             return
 
-        # omit everything from context menu except Cut/Copy/Paste (+ Inspect Element)
+        # omit everything from the context menu except Cut/Copy/Paste (+ Inspect Element)
         keep = ('WKMenuItemIdentifierCopy', 'WKMenuItemIdentifierPaste', 'WKMenuItemIdentifierInspectElement')
         for item in list(menu.itemArray()):
             cut = item.tag() == 13 # webkit's tag for Cut (whose identifier isn't reliable)
@@ -251,8 +251,7 @@ class EditorView(NSView):
         def done(value, error):
             if value is not None:
                 self._last_source = value
-            # an exception escaping a webkit completion handler aborts the app, so report it instead
-            try:
+            try: # an unhandled exception would abort the app, so report it instead
                 callback(self._last_source)
             except Exception:
                 traceback.print_exc()

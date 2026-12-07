@@ -37,33 +37,28 @@ class PlotDeviceAppDelegate(NSObject):
     @objc.python_method
     def hideIcons(self, menu):
         # opt out of Tahoe's menu icon travesty except for the window-tiling submenus where they're actually useful
-        actions = [item.action() for item in menu.itemArray() if item.action()]
-        if actions and all(a.startswith(('_zoom', '_tile')) for a in actions):
-            return
-        for item in menu.itemArray():
-            if item.respondsToSelector_("setPreferredImageVisibility:"):
-                item.setPreferredImageVisibility_(2) # NSMenuItemImageVisibilityHidden, which our SDK predates
-            if item.hasSubmenu():
-                self.hideIcons(item.submenu())
+        if any(not item.action().startswith(('_zoom', '_tile')) for item in menu.itemArray() if item.action()):
+            for item in menu.itemArray():
+                if item.respondsToSelector_("setPreferredImageVisibility:"):
+                    item.setPreferredImageVisibility_(2) # NSMenuItemImageVisibilityHidden, which our SDK predates
+                if item.hasSubmenu():
+                    self.hideIcons(item.submenu())
 
     def menuDidAddItem_(self, note):
         item = note.object().itemAtIndex_(note.userInfo()["NSMenuItemIndex"])
 
-        # catch AppKit's autmatically populated menus (e.g., Window) and remove their icons
+        # catch AppKit's automatically populated menus (e.g., Window) and remove their icons
         root = note.object()
         while root.supermenu():
             root = root.supermenu()
         if root == NSApp().mainMenu():
             self.hideIcons(note.object())
 
-        # hide Autofill in context menus
+        # hide AutoFill in the Edit menu and context menus
         inserts = [NSSelectorFromString(s) for s in ("_handleInsertFromContactsCommand:",
                    "_handleInsertFromPasswordsCommand:", "_handleInsertFromCreditCardsCommand:")]
         if item.hasSubmenu() and any(sub.action() in inserts for sub in item.submenu().itemArray()):
             item.setHidden_(True)
-        if item.identifier() == "_NSMenuItemAutoFillIdentifier" or 'AutoFill' in str(item.title()):
-            print('[autofill] added to %r: %r id=%s submenu=%s hidden=%s' % (str(note.object().title()), str(item.title()), item.identifier(),
-                  [sub.action() for sub in item.submenu().itemArray()] if item.hasSubmenu() else None, item.isHidden()), flush=True)
 
     def menuDidBeginTracking_(self, note):
         # re-hide icons each time the menu opens (since AppKit will auto-restore some of them)
@@ -74,19 +69,13 @@ class PlotDeviceAppDelegate(NSObject):
         return True
 
     def applicationWillFinishLaunching_(self, note):
-        # drop the autofill items appkit adds to the edit menu and context menus, and hide menu bar icons
-        print('[autofill] observers registered', flush=True)
+        # filter menu items as they're added, hiding AutoFill and removing icons
         nc = NSNotificationCenter.defaultCenter()
         nc.addObserver_selector_name_object_(self, "menuDidAddItem:", NSMenuDidAddItemNotification, None)
         nc.addObserver_selector_name_object_(self, "menuDidBeginTracking:", NSMenuDidBeginTrackingNotification, None)
 
     def applicationDidFinishLaunching_(self, note):
         mm=NSApp().mainMenu()
-
-        # probe: is the edit menu's autofill item gone by now?
-        for it in mm.itemAtIndex_(2).submenu().itemArray():
-            if it.identifier() == "_NSMenuItemAutoFillIdentifier" or 'AutoFill' in str(it.title()):
-                print('[autofill] at didFinishLaunching: %r id=%s hidden=%s' % (str(it.title()), it.identifier(), it.isHidden()), flush=True)
 
         # add a hidden item to the menus that can be triggered internally by the editor
         for menu in mm.itemArray()[2:5]:

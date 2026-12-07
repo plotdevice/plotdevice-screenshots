@@ -178,7 +178,7 @@
                         </view>
                         <font key="titleFont" metaFont="smallSystemBold"/>
                     </box>
-                    <box autoresizesSubviews="NO" fixedFrame="YES" borderType="line" title="Python Interpreter" translatesAutoresizingMaskIntoConstraints="NO" id="xBI-Nf-HC9">
+                    <box autoresizesSubviews="NO" fixedFrame="YES" borderType="line" title="Python interpreter" translatesAutoresizingMaskIntoConstraints="NO" id="xBI-Nf-HC9">
                         <rect key="frame" x="17" y="124" width="333" height="112"/>
                         <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMinY="YES"/>
                         <view key="contentView" id="I8w-eH-xTb">

@@ -1,7 +1,9 @@
-pen(2)
 for i in range(HEIGHT):
     c = color(random(), random(), random())
+    stroke(c)
+    line(0, i, WIDTH/2, i)
+
     c.saturation = 1.0
     stroke(c)
-    line(0, i, WIDTH, i)
+    line(WIDTH/2, i, WIDTH, i)
     

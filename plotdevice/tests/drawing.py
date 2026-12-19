@@ -106,7 +106,7 @@ class DrawingTests(PlotDeviceTestCase):
         transform(CENTER)
         with bezier(plot=False) as path:
             with transform():
-                rotate(30)
+                rotate(-30)
                 rect(2, 3, 4, 2)
         self.assertAlmostEqual(path.center.x, 4)
         self.assertAlmostEqual(path.center.y, 4)
@@ -118,8 +118,192 @@ class DrawingTests(PlotDeviceTestCase):
         self.assertEqual((box.x, box.y), (10, 20))
         spiky = star(50, 60, 5, 20, plot=False)
         self.assertEqual((spiky.x, spiky.y), (50, 60))
+        wedge = oval(10, 20, 40, 60, range=90, plot=False)
+        self.assertEqual((wedge.x, wedge.y), (10, 20)) # a partial oval's x & y are its corner, as for a full one
+        self.assertEqual(tuple(wedge.center), (30, 50)) # but it turns around its ellipse's center
+        shift = Transform()
+        shift.translate(30, 0)
+        moved = shift.apply(spiky)
+        self.assertEqual((moved.x, moved.y), (80, 60)) # a transform moves the fulcrum with the shape
+        self.assertEqual(tuple(moved.center), (80, 60))
         box.x, box.y = 15, 25
         self.assertEqual(tuple(box.bounds.origin), (15, 25))
+
+    def test_paths_anchor(self):
+        # x & y refer to where a path was made from, which its derived paths keep
+        size(300, 200)
+        xy = lambda p: (round(p.x, 6), round(p.y, 6))
+        self.assertEqual(xy(line(80, 10, 20, 50, plot=False)), (80, 10)) # a line's start
+        with bezier(80, 10, plot=False) as free:
+            lineto(20, 50)
+        self.assertEqual(xy(free), (80, 10)) # a path's first moveto
+        with bezier(plot=False) as shapes:
+            star(100, 100, 5, 40, 16)
+            rect(30, 40, 20, 20)
+        (bx, by), (bw, bh) = shapes.bounds
+        self.assertEqual(xy(shapes), (100, 100)) # where the shape that starts a block was drawn
+        self.assertEqual(tuple(shapes.center), (bx + bw / 2, by + bh / 2)) # though the block turns around its own middle
+        with bezier(plot=False) as moved:
+            translate(10, 20)
+            line(80, 10, 20, 50)
+        self.assertEqual(xy(moved), (90, 30)) # where that shape was drawn
+        self.assertEqual(xy(Bezier([(50, 10), (10, 30), (50, 50)])), (50, 10)) # a list's first point
+        self.assertEqual(xy(Bezier(line(80, 10, 20, 50, plot=False)._pdpath)), (20, 10)) # otherwise its bounds' corner
+
+        # text's paths are placed by the baseline origin and turn around the text's fulcrum
+        font('Helvetica', 40)
+        live = text('Hello', 100, 120, plot=False)
+        for path in (live.path, textpath('Hello', 100, 120), text('Hello', 100, 120, outline=True, plot=False)):
+            self.assertEqual(xy(path), (100, 120))
+            self.assertEqual(tuple(path.center), tuple(live._fulcrum))
+
+        # derived paths keep their source's anchor
+        s = star(100, 100, 5, 30, 12, plot=False)
+        self.assertEqual(xy(s.union(rect(100, 100, 50, 50, plot=False))), (100, 100))
+        self.assertEqual(xy(s.contours[0]), (100, 100))
+        self.assertEqual(xy(line(80, 10, 20, 50, plot=False).trace(10)), (80, 10))
+
+        # re-anchoring changes what x & y refer to without moving the path
+        word = textpath('ox', 40, 150)
+        o = word.contours[0]
+        drawn = o._pdpath.elements()
+        o.anchor = o.bounds.origin
+        self.assertEqual(o._pdpath.elements(), drawn)
+        self.assertEqual(xy(o), tuple(round(v, 6) for v in o.bounds.origin))
+        o.x, o.y = 10, 20 # so a contour can be pulled out and placed by its own corner
+        self.assertEqual(tuple(round(v, 6) for v in o.bounds.origin), (10, 20))
+        for bad in (None, (float('nan'), 0), (0, float('inf')), 'corner'):
+            with self.assertRaises(DeviceError):
+                o.anchor = bad
+
+        # only what starts a path sets its anchor & fulcrum, and extend() copies a path's
+        added = Bezier()
+        added.moveto(10, 10)
+        added.lineto(50, 10)
+        added.star(100, 100, 5, 20, 8)
+        (bx, by), (bw, bh) = added.bounds
+        self.assertEqual(tuple(added.anchor), (10, 10))
+        self.assertEqual(tuple(added.center), (bx + bw / 2, by + bh / 2)) # not the star's center
+        copied = Bezier()
+        copied.extend(s)
+        self.assertEqual((tuple(copied.anchor), tuple(copied.center)), ((100, 100), (100, 100)))
+
+    def test_paths_center(self):
+        # setting a path's center moves the point CENTER-mode transforms turn around, not the path
+        size(300, 300)
+        drawn = lambda p: tuple(round(v, 6) for v in Transform(p._screen_matrix).apply(PDPath(p._pdpath)).bounds())
+        box = rect(80, 80, 40, 40, plot=False)
+        shape = box._pdpath.elements()
+        box.center = (0, 0)
+        self.assertEqual(box._pdpath.elements(), shape)
+        self.assertEqual((tuple(box.center), (box.x, box.y)), ((0, 0), (80, 80))) # apart from its anchor
+        box.rotate(180)
+        x, y, w, h = drawn(box)
+        self.assertEqual((x + w / 2, y + h / 2), (-100, -100)) # turned around the canvas origin
+
+        # a transformed path redraws around its new center, so the order of the two doesn't matter
+        turned = rect(80, 80, 40, 40, plot=False)
+        turned.rotate(30)
+        turned.center = (0, 0)
+        recentered = rect(80, 80, 40, 40, plot=False)
+        recentered.center = (0, 0)
+        recentered.rotate(30)
+        self.assertEqual(drawn(turned), drawn(recentered))
+        with transform(CORNER):
+            cornered = rect(80, 80, 40, 40, plot=False)
+        cornered.rotate(30)
+        before = drawn(cornered)
+        cornered.center = (0, 0)
+        self.assertEqual(drawn(cornered), before) # corner-mode transforms ignore the center
+
+        # a path with no anchor still reports its bounds' corner
+        loose = Bezier([(10, 10), (50, 10), (50, 50)])
+        loose.center = (0, 0)
+        self.assertEqual((loose.x, loose.y), (10, 10))
+
+        with self.assertRaises(DeviceError):
+            box.center = (float('nan'), 0)
+
+        # None goes back to the middle of the bounds
+        box.center = None
+        self.assertEqual(tuple(box.center), (100, 100))
+        spiky = star(100, 100, 5, 40, 16, plot=False)
+        (sx, sy), (sw, sh) = spiky.bounds
+        self.assertNotEqual(tuple(spiky.center), (sx + sw / 2, sy + sh / 2))
+        spiky.center = None
+        self.assertEqual(tuple(spiky.center), (sx + sw / 2, sy + sh / 2))
+
+        # a center given before the path is drawn stays where it was put, leaving the anchor to the shape
+        for made in (rect(80, 80, 40, 40, center=(1, 2), plot=False), star(100, 100, 5, 40, 16, center=(1, 2), plot=False),
+                     oval(10, 20, 40, 60, range=90, center=(1, 2), plot=False), bezier([(10, 10), (50, 10)], center=(1, 2), plot=False)):
+            self.assertEqual(tuple(made.center), (1, 2))
+        self.assertEqual((made.x, made.y), (10, 10))
+        with bezier(center=(1, 2), plot=False) as block:
+            moveto(10, 10)
+            lineto(50, 10)
+            arc(100, 100, 20)
+        self.assertEqual((tuple(block.center), (block.x, block.y)), ((1, 2), (10, 10)))
+        empty = Bezier()
+        empty.center = (1, 2)
+        empty.star(100, 100, 5, 40, 16)
+        self.assertEqual((tuple(empty.center), (empty.x, empty.y)), ((1, 2), (100, 100)))
+        self.assertEqual(tuple(plot(box, center=(1, 2)).center), (1, 2))
+        with self.assertRaises(DeviceError):
+            rect(80, 80, 40, 40, center=(float('nan'), 0), plot=False)
+
+        # derived paths keep their source's center, so they turn as it does
+        box = rect(80, 80, 40, 40, plot=False)
+        box.center = (0, 0)
+        self.assertEqual(tuple(box.trace(4).center), (0, 0))
+        self.assertEqual(tuple(box.union(box).center), (0, 0))
+
+    def test_paths_begun_without_a_moveto(self):
+        # a path whose first verb is a lineto, curveto, or arcto starts from the origin
+        straight = Bezier()
+        straight.lineto(90, 20)
+        self.assertEqual([(el.cmd, el.x, el.y) for el in straight], [(MOVETO, 0, 0), (LINETO, 90, 20)])
+        curved = Bezier()
+        curved.curveto(10, 40, 60, 40, 80, 10)
+        curved.lineto(100, 100)
+        self.assertEqual([(el.cmd, el.x, el.y) for el in curved], [(MOVETO, 0, 0), (CURVETO, 80, 10), (LINETO, 100, 100)])
+        self.assertEqual(len(curved), 3)
+        for arc_args in ((90, 20), (50, 0, 50, 50, 20)):
+            cornered, explicit = Bezier(), Bezier()
+            cornered.arcto(*arc_args)
+            explicit.moveto(0, 0)
+            explicit.arcto(*arc_args)
+            self.assertEqual(cornered._pdpath.elements(), explicit._pdpath.elements())
+
+        # and is anchored there, wherever its bounds reach
+        for verb, coords in (('lineto', (-50, 20)), ('curveto', (-10, 40, -60, 40, -80, 10)), ('arcto', (-90, 20)), ('arcto', (-50, 0, -50, 50, 20))):
+            implicit = Bezier()
+            getattr(implicit, verb)(*coords)
+            self.assertLess(implicit.bounds.x, 0)
+            self.assertEqual((implicit.x, implicit.y), (0, 0))
+            centered = Bezier(center=(1, 2))
+            getattr(centered, verb)(*coords)
+            self.assertEqual(tuple(centered.center), (1, 2)) # a center it was given stays put
+
+    def test_arcto_ignores_the_angle_settings(self):
+        # a semicircle is the same shape whatever unit and direction the script's angles use
+        def semicircle():
+            path = Bezier()
+            path.moveto(20, 20)
+            path.arcto(80, 60)
+            return path._pdpath.elements()
+        expected = semicircle()
+        self.assertEqual(tuple(round(v, 6) for v in expected[-1][1][-1]), (80, 60))
+        for unit in (RADIANS, PERCENT):
+            geometry(unit)
+            self.assertEqual(semicircle(), expected)
+        geometry(DEGREES)
+        with transform(ccw=True):
+            self.assertEqual(semicircle(), expected)
+
+    def test_equal_curves_hash_alike(self):
+        a, b = [list(bezier([(10, 20), (30, 40)], plot=False)) for _ in range(2)]
+        self.assertEqual(a, b)
+        self.assertEqual(len(set(a + b)), 2)
 
     def test_paths_closepath(self):
         # closepath() closes the current subpath, once, and does nothing without one
@@ -171,7 +355,7 @@ class DrawingTests(PlotDeviceTestCase):
         p.rect(20, 0, 10, 6); ns.appendBezierPathWithRect_(((20, 0), (10, 6)))
         p.lineto(25, 12); ns.lineToPoint_((25, 12))
         p.rect(40, 0, 10, 6, 2, 3); ns.appendBezierPathWithRoundedRect_xRadius_yRadius_(((40, 0), (10, 6)), 2, 3)
-        p.oval(60, 0, 10, 6); ns.appendBezierPathWithOvalInRect_(((60, 0), (10, 6)))
+        p.oval(60, 0, 10, 6); ns.appendBezierPathWithOvalInRect_(((60, 0), (10, 6))); ns.closePath() # ovals close, unlike ns's
         p.arc(80, 3, 5, 30, 250, True); ns.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle_clockwise_((80, 3), 5, 30, 250, True)
         p.arcto(90, 10, 100, 0, 3); ns.appendBezierPathWithArcFromPoint_toPoint_radius_((90, 10), (100, 0), 3)
         assertElementsClose(p.elements(), elements(ns))
@@ -257,16 +441,19 @@ class DrawingTests(PlotDeviceTestCase):
         size(125, 125)
         path = arc(62.5, 62.5, 40, plot=False)
         outline = path.trace(nib=16, cap=BUTT, join=MITER)
+        self.assertEqual((outline.x, outline.y), (path.x, path.y)) # placed by the arc's center
         with stroke(None), fill(0.2):
             bezier(outline)
 
     @reference('drawing/paths-trace-default-pen.png')
     def test_paths_trace_default_pen(self):
-        # omitted nib/cap/join fall back to the canvas's current pen() settings
+        # omitted nib/cap/join fall back to the path's own pen() settings
         size(125, 125)
         pen(12, cap=ROUND, join=ROUND)
         path = arc(62.5, 62.5, 40, plot=False)
+        pen(3, cap=BUTT, join=MITER) # the canvas's pen when tracing doesn't matter
         outline = path.trace()
+        self.assertEqual(outline._pdpath.elements(), path.trace(nib=12, cap=ROUND, join=ROUND)._pdpath.elements())
         with stroke(None), fill(0.2):
             bezier(outline)
 
@@ -317,6 +504,13 @@ class DrawingTests(PlotDeviceTestCase):
         with stroke(None), fill(0):
             bezier(path.inset(10))
 
+        # an omitted join comes from the path's own pen, not the canvas's
+        with pen(join=ROUND):
+            pointy = star(87, 54, points=5, outer=30, inner=12, plot=False)
+        grown = pointy.inset(-4)._pdpath.elements()
+        self.assertEqual(grown, pointy.inset(-4, join=ROUND)._pdpath.elements())
+        self.assertNotEqual(grown, pointy.inset(-4, join=MITER)._pdpath.elements())
+
     @reference('drawing/paths-inset-join.png')
     def test_paths_inset_join(self):
         # a sharply-pointed star exercises inset()'s corner styles at acute
@@ -328,8 +522,10 @@ class DrawingTests(PlotDeviceTestCase):
         size(175, 109)
         for x, j in ((30, MITER), (87, ROUND), (144, BEVEL)):
             star_path = star(x, 58, points=5, outer=25, inner=11, plot=False)
+            grown = star_path.inset(-6, join=j)
+            self.assertEqual((grown.x, grown.y), (star_path.x, star_path.y)) # placed by the star's center
             with stroke(None), fill(0.2):
-                bezier(star_path.inset(-6, join=j))
+                bezier(grown)
 
     def test_paths_inset_collapse(self):
         # shrinking by more than the shape can support should collapse
@@ -344,6 +540,58 @@ class DrawingTests(PlotDeviceTestCase):
         path = oval(0, 0, 40, 40, plot=False)
         with self.assertRaises(DeviceError):
             path.inset(5, join="bogus")
+
+    def test_derived_paths_keep_their_sources_state(self):
+        # clipper results and contours take their source's state and draw where it does,
+        # whatever the canvas's state when they're made
+        from plotdevice import _ctx
+        from Quartz import CGDataProviderCopyData, CGImageGetDataProvider
+        def pixels(path):
+            clear(all)
+            plot(path, stroke=None) # just the fill, since a stroke's ends can start at a different corner
+            frame = _ctx.canvas.commit()
+            return memoryview(CGDataProviderCopyData(CGImageGetDataProvider(frame._render_to_cgimage(1.0, 1.0)))).tobytes()
+        size(100, 100)
+        with transform():
+            translate(10, 5)
+            box = rect(20, 20, 50, 30, fill='red', stroke='green', plot=False)
+        box.rotate(-30)
+        fill('blue')
+        rotate(-45)
+        traced = box.trace(4)
+        self.assertEqual((traced.fill, traced.stroke), (box.stroke, None)) # painted as the stroke was
+        for derived in (box.inset(0), box.simplify(), box.union(box), box.contours[0]):
+            self.assertEqual((derived.fill, derived.stroke), (box.fill, box.stroke))
+            self.assertEqual(pixels(derived), pixels(box))
+
+        # and turn around its center rather than their own bounds' middle
+        wedge = oval(10, 20, 40, 60, range=90, plot=False)
+        for derived in (wedge.union(wedge), wedge.trace(4), wedge.contours[0]):
+            self.assertEqual(tuple(derived.center), (30, 50))
+
+        # booleans see the other path where it's drawn
+        moved = box.copy()
+        moved.translate(15, 10)
+        overlap = box.intersect(moved).area
+        self.assertLess(overlap, box.area - 100)
+        self.assertAlmostEqual(box.union(moved).area, 2 * box.area - overlap, places=1)
+
+    def test_clipper_results_are_as_fine_in_any_unit(self):
+        # curves flatten to within 0.1px and results keep their precision, whatever the canvas's unit
+        for unit in (px, cm, inch):
+            k = 1 / unit.basis # px in the canvas's unit
+            size(400 * k, 400 * k, unit)
+            circle = oval(50 * k, 50 * k, 300 * k, 300 * k, plot=False)
+            for result in (circle.union(circle), circle.inset(.01 * k), circle.simplify(1e-6)):
+                pts = [(el.x, el.y) for el in result if el.cmd != CLOSE]
+                gaps = [abs(150 * k - math.hypot((x0 + x1) / 2 - 200 * k, (y0 + y1) / 2 - 200 * k)) for (x0, y0), (x1, y1) in zip(pts, pts[1:])]
+                self.assertLess(max(gaps) / k, 0.1)
+
+        box = rect(1, 1, 1.333, 1.777, plot=False) # in inches, where 0.01 units is 0.72px
+        moved = rect(1.4567, 1.1234, 1.333, 1.777, plot=False)
+        (x, y), (w, h) = box.union(moved).bounds
+        self.assertAlmostEqual(x + w, 1 + 1.333 + 0.4567, places=5)
+        self.assertAlmostEqual(y + h, 1 + 1.777 + 0.1234, places=5)
 
     @reference('drawing/paths-simplify.png')
     def test_paths_simplify(self):
@@ -366,6 +614,8 @@ class DrawingTests(PlotDeviceTestCase):
         dense.closepath()
         simplified = dense.simplify(5.0)
         self.assertLess(len(simplified), len(dense))
+        pointy = star(62.5, 62.5, points=5, outer=25, inner=11, plot=False).simplify(1.0)
+        self.assertEqual((pointy.x, pointy.y), (62.5, 62.5)) # placed by the star's center
         with stroke(0), nofill(), pen(1):
             bezier(dense)
         with stroke(None), fill(0.3):
@@ -403,6 +653,23 @@ class DrawingTests(PlotDeviceTestCase):
         multi.closepath()
         simplified = multi.simplify(1.0)
         self.assertEqual(len(simplified.contours), 2)
+
+        # open contours stay open with their ends in place, two-point lines included,
+        # and closed ones keep their starting corner
+        multi.moveto(0, 30)
+        multi.lineto(20, 30.2)
+        multi.lineto(40, 30)
+        multi.lineto(40, 50)
+        multi.moveto(0, 40)
+        multi.lineto(30, 50)
+        simplified = multi.simplify(1.0)
+        points = lambda c: [(el.x, el.y) for el in c if el.cmd != CLOSE]
+        closes = lambda c: [el.cmd for el in c].count(CLOSE)
+        tri, square, poly, line = simplified.contours
+        self.assertEqual([closes(c) for c in (tri, square, poly, line)], [1, 1, 0, 0])
+        self.assertEqual(points(square)[0], (30, 0))
+        self.assertEqual(points(poly), [(0, 30), (40, 30), (40, 50)])
+        self.assertEqual(points(line), [(0, 40), (30, 50)])
 
     def test_points_terminal_closed(self):
         # points()'s (and point()'s) final sample -- t=1.0 -- on a closed
@@ -660,10 +927,16 @@ class DrawingTests(PlotDeviceTestCase):
             img = image(path, 13, 7, width=40, plot=False)
             box = tuple(img.bounds.origin) + tuple(img.bounds.size)
             for dpr in (1.0, 2.0):
-                self.assertEqual(drawn(Pattern(img), box, dpr), drawn(img, None, dpr), (path, dpr))
+                tiled, direct = drawn(Pattern(img), box, dpr), drawn(img, None, dpr)
+                if path.endswith('.png'):
+                    # core image and core graphics resample bitmaps slightly differently
+                    mean = sum(abs(a - b) for a, b in zip(tiled, direct)) / len(direct)
+                    self.assertLess(mean, 2, (path, dpr))
+                else:
+                    self.assertEqual(tiled, direct, (path, dpr))
 
     def test_patterns_take_images_placement(self):
-        # Pattern(src, x, y, width=...) tiles as an image(src, x, y, width=...) fill does
+        # Pattern(src, width=..., x=..., y=...) tiles as an image(src, x, y, width=...) fill does
         from plotdevice import _ctx
         from Quartz import CGDataProviderCopyData, CGImageGetDataProvider
         def drawn(paint):
@@ -674,12 +947,128 @@ class DrawingTests(PlotDeviceTestCase):
             frame = _ctx.canvas.commit()
             return memoryview(CGDataProviderCopyData(CGImageGetDataProvider(frame._render_to_cgimage(1.0, 2.0)))).tobytes()
         path = 'tests/_in/plaid.png'
-        self.assertEqual(drawn(Pattern(path, 13, 7, width=40)), drawn(image(path, 13, 7, width=40, plot=False)))
+        self.assertEqual(drawn(Pattern(path, width=40, x=13, y=7)), drawn(image(path, 13, 7, width=40, plot=False)))
         img = image(path, 50, 50, width=30, plot=False)
-        self.assertEqual(drawn(Pattern(img, 13, 7)), drawn(image(img, 13, 7, plot=False))) # overriding its own place
+        self.assertEqual(drawn(Pattern(img, x=13, y=7)), drawn(image(img, 13, 7, plot=False))) # overriding its own place
         self.assertEqual(drawn(Pattern(Pattern(path), x=5)), drawn(image(path, x=5, plot=False)))
         with self.assertRaises(TypeError):
             Pattern(path, angle=45)
+
+    def test_pattern_copies_resize_the_tile(self):
+        # a width or height given to a copy of a pattern() tile is the tile's new size, whatever the canvas's
+        from plotdevice import _ctx
+        def drawn(paint):
+            clear(all)
+            size(100, 100)
+            rect(0, 0, 100, 100, fill=paint)
+            return bytes(_ctx.canvas.commit()._getImageData('png'))
+        for canvas_size in [(512, 512), (200, 300), (100, 80, mm)]:
+            clear(all)
+            size(*canvas_size)
+            with pattern(40, 20) as tile:
+                rect(0, 0, 20, 10, fill='teal')
+                line(0, 0, 40, 20, stroke='black')
+            quarter, half = drawn(pattern(tile).scale(.25)), drawn(pattern(tile).scale(.5))
+            self.assertNotEqual(quarter, drawn(tile))
+            self.assertEqual(drawn(pattern(tile, width=10)), quarter)
+            self.assertEqual(drawn(pattern(tile, height=10)), half)
+            self.assertEqual(drawn(pattern(tile, width=10, height=10)), quarter) # fit within both
+            self.assertEqual(drawn(pattern(pattern(tile, width=10), width=20)), half) # not relative to the copy's size
+            self.assertEqual(drawn(pattern(pattern(tile, width=10), x=5)), drawn(pattern(tile, x=5).scale(.25)))
+
+        # a tile sized by what's drawn in it matches one given that size & place, in any units
+        for unit in [px, mm]:
+            clear(all)
+            size(200, 200, unit)
+            with pattern() as fitted:
+                rect(30, 50, 24, 12, fill='teal')
+                rect(30, 50, 6, 6, fill='orange')
+            with pattern(24, 12, x=30, y=50) as sized:
+                rect(0, 0, 24, 12, fill='teal')
+                rect(0, 0, 6, 6, fill='orange')
+            self.assertEqual(drawn(fitted), drawn(sized))
+            self.assertNotEqual(drawn(pattern(fitted).scale(.5)), drawn(fitted))
+            self.assertEqual(drawn(pattern(fitted, width=12)), drawn(pattern(fitted).scale(.5)))
+
+    def test_pattern_sources(self):
+        # pattern(src, ...) makes a Pattern from an image, a file path, or a Bezier (tiled at its bounds), and numbers are its size
+        from plotdevice import _ctx
+        from Quartz import CGDataProviderCopyData, CGImageGetDataProvider
+        def drawn(paint):
+            clear(all)
+            size(100, 100)
+            fill(paint)
+            rect(0, 0, 100, 100)
+            frame = _ctx.canvas.commit()
+            return memoryview(CGDataProviderCopyData(CGImageGetDataProvider(frame._render_to_cgimage(1.0, 2.0)))).tobytes()
+        path = 'tests/_in/plaid.png'
+        self.assertEqual(drawn(pattern(path, x=13, y=7, width=40)), drawn(image(path, 13, 7, width=40, plot=False)))
+        self.assertEqual(drawn(pattern(path, 20, 20)), drawn(image(path, width=20, height=20, plot=False)))
+        img = image(path, 50, 50, width=30, plot=False)
+        self.assertEqual(drawn(pattern(img)), drawn(img))
+        shape = star(50, 40, 5, 12, 6, fill='teal', plot=False)
+        (x, y), (w, h) = shape.bounds
+        moved = shape.copy()
+        moved.fit(x=0, y=0, width=w * 2) # plot() keeps a path's own transform, so move the path itself
+        with pattern(w * 2, h * 2, x=x, y=y) as tile:
+            plot(moved)
+        self.assertEqual(drawn(pattern(shape, width=w * 2)), drawn(tile)) # tiled at its bounds, from where it is
+        self.assertEqual(drawn(Pattern(shape, width=w * 2)), drawn(tile)) # the class takes the same arguments
+        self.assertEqual(drawn(Pattern(path, 20)), drawn(pattern(path, 20, 20)))
+        self.assertEqual(drawn(pattern(path, 20)), drawn(pattern(path, 20, 20))) # one number for both
+        for args in [(object(),), (path, 20, 20, 20)]:
+            with self.assertRaises(DeviceError):
+                pattern(*args)
+
+    def test_pattern_blocks_take_transforms(self):
+        # a pattern() can be transformed before, during, or after the block that draws its tile
+        from plotdevice import _ctx
+        def drawn(paint):
+            clear(all)
+            size(100, 100)
+            rect(0, 0, 100, 100, fill=paint)
+            return bytes(_ctx.canvas.commit()._getImageData('png'))
+        with pattern(20, 20).rotate(20).scale(1.5) as before:
+            line(0, 0, 20, 20, stroke='black')
+        with pattern(20, 20) as during:
+            during.rotate(20).scale(1.5)
+            line(0, 0, 20, 20, stroke='black')
+        with pattern(20, 20) as after:
+            line(0, 0, 20, 20, stroke='black')
+        self.assertNotEqual(drawn(before), drawn(after))
+        after.rotate(20).scale(1.5)
+        self.assertEqual(drawn(before), drawn(after))
+        self.assertEqual(drawn(during), drawn(after))
+
+    def test_empty_patterns_are_transparent(self):
+        # a pattern with no tile to show acts as a clear color until its block draws one
+        from plotdevice import _ctx
+        with pattern(20, 20) as unused:
+            pass
+        with pattern() as flat: # its bounds have no height
+            line(0, 0, 10, 0, stroke='black')
+        tile = pattern(20, 20).rotate(20)
+        spare = tile.copy()
+        for empty in [tile, spare, unused, flat]:
+            self.assertEqual((fill(empty).a, stroke(empty).a, background(empty).a), (0, 0, 0))
+        rotate(10)
+        outer = _ctx.canvas, _ctx._transform
+        with self.assertRaises(ZeroDivisionError):
+            with tile:
+                rect(0, 0, 10, 10)
+                1 / 0
+        self.assertEqual(fill(tile).a, 0) # left empty by the error
+        for drawn in [tile, spare]:
+            with drawn:
+                rect(0, 0, 10, 10)
+            self.assertIsInstance(fill(drawn), Pattern)
+            self.assertEqual(list(drawn.transform.matrix), list(Transform().rotate(20).matrix))
+        self.assertIs(_ctx.canvas, outer[0])
+        self.assertIs(_ctx._transform, outer[1])
+        self.assertEqual(len(_ctx.canvas), 0)
+        with self.assertRaisesRegex(DeviceError, r'fill\(\) and stroke\(\)'):
+            with tile:
+                pass
 
     def test_vector_patterns_stay_vectors_in_pdfs(self):
         # svg, pdf & pattern() tiles draw their shapes rather than a bitmap
@@ -742,13 +1131,16 @@ class DrawingTests(PlotDeviceTestCase):
             pdf = bytes(_ctx.canvas.commit()._getImageData('pdf'))
             self.assertEqual(bool(re.findall(rb'/Subtype\s*/Image', pdf)), rasterized)
         snapshot = plot(canvas, 0, 0)
-        for paint in (canvas, snapshot, object()):
+        for paint in (canvas, snapshot, object(), Point(1, 2), Size(1, 2), Region(0, 0, 5, 5)):
             with self.assertRaisesRegex(DeviceError, r"fill\(\) takes a color, an image, or a pattern \(not %s\)" % type(paint).__name__):
                 fill(paint)
         with self.assertRaisesRegex(DeviceError, r"stroke\(\) takes a color, an image, or a pattern"):
             rect(0, 0, 10, 10, stroke=canvas)
         with self.assertRaisesRegex(DeviceError, "isn't a color name, hex code, or image file"):
             fill('tests/_in/missing.png')
+        for args in (('red', 'nonsense'), ('#f00', None), (1, 'nonsense'), (1, 0, 0, 'nonsense')):
+            with self.assertRaisesRegex(DeviceError, r"Alpha values must be numbers \(not %r\)" % (args[-1],)):
+                fill(*args)
         with self.assertRaisesRegex(DeviceError, "takes an image, not a canvas"):
             Pattern(canvas)
 
@@ -819,18 +1211,39 @@ class DrawingTests(PlotDeviceTestCase):
         # the methods chain, match making the tile under that transform, and leave earlier fills as they were
         with transform():
             translate(7, 3)
-            rotate(30)
+            rotate(-30)
             scale(.5)
             with pattern(32, 32) as turned:
                 motif()
-        moved = tile.copy().translate(7, 3).rotate(30).scale(.5)
+        moved = tile.copy().translate(7, 3).rotate(-30).scale(.5)
         self.assertEqual(drawn(moved), drawn(turned))
         self.assertIs(moved.skew(5), moved)
         before = drawn(tile)
-        tile.rotate(45)
+        tile.rotate(-45)
         self.assertEqual(rendered(), before)
         tile.transform = Transform()
         self.assertEqual(drawn(tile), before)
+
+        # without a size, a block's tile spans what's drawn and tiles from where it was drawn, and x & y place a tile
+        with pattern() as fitted:
+            rect(40, 30, 16, 16, fill='teal')
+            oval(44, 34, 8, 8, fill='white')
+        with pattern(16, 16, x=40, y=30) as sized:
+            rect(0, 0, 16, 16, fill='teal')
+            oval(4, 4, 8, 8, fill='white')
+        self.assertEqual(drawn(fitted), drawn(sized))
+        with pattern(16) as square:
+            rect(0, 0, 16, 16, fill='teal')
+            oval(4, 4, 8, 8, fill='white')
+        self.assertEqual(drawn(square.copy().translate(40, 30)), drawn(sized)) # one number for both
+        with pattern(height=16) as keyword:
+            rect(0, 0, 16, 16, fill='teal')
+            oval(4, 4, 8, 8, fill='white')
+        self.assertEqual(drawn(keyword), drawn(square)) # as does a lone width or height
+        for args, opts in [((1, 2, 3), {}), ((5,), dict(height=3)), ((2, 2), dict(width=3))]:
+            with self.assertRaises(DeviceError):
+                with pattern(*args, **opts):
+                    pass
 
     @reference('drawing/background.png')
     def test_background(self):
@@ -877,6 +1290,79 @@ class DrawingTests(PlotDeviceTestCase):
         r = rect(20,20,40,40, plot=False)
         self.assertIs(plot(r, live=True, fill='red'), r)
         self.assertEqual(tuple(r.fill.rgba), tuple(Color('red').rgba))
+
+    def test_plot_path_size(self):
+        # a path is scaled around its anchor, and stretched only when given both dimensions
+        size(200, 200)
+        def box(path):
+            (x, y), (w, h) = path.bounds
+            return tuple(round(v, 6) for v in (x, y, w, h))
+        r, p = rect(10, 10, 40, 20, plot=False), poly(50, 50, 20, plot=False)
+        self.assertEqual(box(plot(r, 90, 80, 70)), (90, 80, 70, 35))
+        self.assertEqual(box(plot(r, 90, 80, 70, 30)), (90, 80, 70, 30))
+        self.assertEqual(box(plot(r, Point(90, 80), Size(70, 30))), (90, 80, 70, 30))
+        self.assertEqual(box(plot(p, 90, 80, 70)), (55, 45, 70, 70))
+        self.assertEqual(box(plot(p, 90, 80, 70, 30)), (55, 65, 70, 30))
+        self.assertEqual(tuple(plot(p, 90, 80, 70).center), (90, 80)) # its center goes with it
+        self.assertEqual(tuple(plot(p, 90, 80, 70, center=(5, 5)).center), (5, 5)) # unless one is given
+        self.assertEqual(box(plot(p, height=70)), (15, 15, 70, 70)) # resized in place
+        self.assertEqual(box(plot(r, x=90, width=70)), (90, 10, 70, 35))
+        self.assertEqual(box(plot(r, 90, 80, width=70, height=30)), (90, 80, 70, 30))
+        self.assertEqual(box(plot(r, Region(90, 80, 70, 30))), (90, 80, 70, 30))
+        self.assertEqual(box(plot(r, x=90, w=70, h=30)), (90, 10, 70, 30)) # w & h work like width & height
+        with self.assertRaises(DeviceError):
+            plot(r, 1, 2, 3, 4, 5)
+        with self.assertRaises(DeviceError):
+            plot(r, width='condensed')
+        self.assertEqual((box(r), box(p)), ((10, 10, 40, 20), (30, 30, 40, 40))) # the originals are untouched
+
+        # a dimension the path has no extent in is ignored
+        flat, tall = line(10, 10, 60, 10, plot=False), line(10, 10, 10, 60, plot=False)
+        self.assertEqual(box(plot(flat, 90, 80, 70, 30)), (90, 80, 70, 0))
+        self.assertEqual(box(plot(flat, height=30)), (10, 10, 50, 0))
+        self.assertEqual(box(plot(tall, 90, 80, 70)), (90, 80, 0, 50))
+        self.assertEqual(box(plot(tall, 90, 80, 70, 30)), (90, 80, 0, 30))
+        tall.fit(width=70)
+        self.assertEqual(box(tall), (10, 10, 0, 50))
+
+    def test_bezier_path_size(self):
+        # bezier() moves & resizes a path the way plot() does, but draws it with the current state
+        size(200, 200)
+        def box(path):
+            (x, y), (w, h) = path.bounds
+            return tuple(round(v, 6) for v in (x, y, w, h))
+        with transform():
+            rotate(30)
+            r = rect(10, 10, 40, 20, fill='red', plot=False)
+        fill('blue')
+        plotted, made = plot(r, 90, 80, 70), bezier(r, 90, 80, 70)
+        self.assertEqual((box(plotted), box(made)), ((90, 80, 70, 35), (90, 80, 70, 35)))
+        self.assertEqual(tuple(plotted.transform.matrix), tuple(r.transform.matrix))
+        self.assertEqual(tuple(made.transform.matrix), tuple(Transform().matrix))
+        self.assertEqual(tuple(plotted.fill.rgba), tuple(Color('red').rgba))
+        self.assertEqual(tuple(made.fill.rgba), tuple(Color('blue').rgba))
+        self.assertEqual(len(canvas), 2)
+
+        p = poly(50, 50, 20, plot=False)
+        self.assertEqual(box(bezier(p, 90, 80, 70, 30)), (55, 65, 70, 30))
+        self.assertEqual(box(bezier(p, Point(90, 80), Size(70, 30))), (55, 65, 70, 30))
+        self.assertEqual(box(bezier(p, x=90, y=80, width=70)), (55, 45, 70, 70))
+        self.assertEqual(box(bezier(p, height=70)), (15, 15, 70, 70))
+        self.assertEqual(tuple(bezier(p, 90, 80, 70).center), (90, 80))
+        self.assertEqual(tuple(bezier(p, 90, 80, 70, center=(5, 5)).center), (5, 5))
+        self.assertEqual(box(bezier([(10, 10), (60, 20), (40, 70)], 90, 80, 70)), (90, 80, 70, 84))
+        self.assertEqual(box(bezier(line(10, 10, 60, 10, plot=False), 90, 80, 70, 30)), (90, 80, 70, 0))
+        self.assertEqual(box(p), (30, 30, 40, 40))
+        count = len(canvas)
+        bezier(p, 90, 80, 70, plot=False)
+        self.assertEqual(len(canvas), count)
+
+        # there's nothing to resize when starting a new path
+        with self.assertRaises(DeviceError):
+            bezier(20, 20, 70, 30)
+        with bezier(20, 20, plot=False) as started:
+            lineto(80, 30)
+        self.assertEqual(box(started), (20, 20, 60, 10))
 
     def test_with_state_restores(self):
         fill('red'); stroke('blue'); font('Avenir', 12); font('Baskerville', 30)
@@ -1060,6 +1546,11 @@ class DrawingTests(PlotDeviceTestCase):
         autoclosepath(False)
         path = findpath(points)
         drawpath(path)
+
+        # straight paths have a segment between each pair of points, and none before the first
+        elements = [(MOVETO, (10, 10)), (LINETO, (90, 90)), (LINETO, (350, 200))]
+        for straight in (findpath(points, curvature=0), Bezier(points)):
+            self.assertEqual([(el.cmd, (el.x, el.y)) for el in straight], elements)
 
     @reference('drawing/fill.png')
     def test_fill(self):

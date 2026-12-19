@@ -20,6 +20,7 @@ class RenderState(threading.local):
     casting = None                 # a grob being redrawn to cast its shadow (so it knows to skip effects)
     committing = None              # the Frame with the canvas's grobs recolored for export/proofing
     pdf = (None, None)             # the document being drawn and its plotted-canvas layers (if any)
+    tilings = None                 # pattern renders for the frame's document, inherited by nested frames
 
     @contextmanager
     def using(self, **fields):
@@ -41,9 +42,9 @@ class RenderState(threading.local):
 
         # a frame with its own context (e.g., a pattern tile or PDF layer) starts outside whatever clips/shadows are in effect
         if port is not self.port:
-            return self.using(port=port, frame=frame, base_ctm=ctm, culling=within, clip_depth=0, casting=None)
+            return self.using(port=port, frame=frame, tilings=frame._tilings or self.tilings, base_ctm=ctm, culling=within, clip_depth=0, casting=None)
 
-        return self.using(frame=frame, base_ctm=ctm, culling=within)
+        return self.using(frame=frame, tilings=frame._tilings or self.tilings, base_ctm=ctm, culling=within)
 
     @contextmanager
     def compositing(self, grob):
@@ -66,9 +67,10 @@ class RenderState(threading.local):
         """Draw into a new bitmap covering `rect` for the duration of a `with` block, yielding its context"""
         port = self.port
         (x, y), (w, h) = rect
-        bitmap = CGBitmapContextCreate(None, int(math.ceil(w * scale)), int(math.ceil(h * scale)), 8, 0,
-                                       CGBitmapContextGetColorSpace(port),
-                                       kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host)
+        space, alpha = CGBitmapContextGetColorSpace(port), kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host
+        if CGColorSpaceGetModel(space) == kCGColorSpaceModelCMYK:
+            space, alpha = None, kCGImageAlphaOnly # cmyk bitmaps lack alpha, so draw into an alpha-only bitmap (only used by text)
+        bitmap = CGBitmapContextCreate(None, int(math.ceil(w * scale)), int(math.ceil(h * scale)), 8, 0, space, alpha)
         CGContextScaleCTM(bitmap, scale, scale)
         CGContextTranslateCTM(bitmap, -x, -y)
         CGContextConcatCTM(bitmap, ctm)
@@ -97,10 +99,9 @@ class RenderState(threading.local):
         return frame.width, frame.height
 
     @property
-    def is_rgba(self):
-        """Whether the port is an RGB bitmap with an alpha channel"""
-        premultiplied = (kCGImageAlphaPremultipliedFirst, kCGImageAlphaPremultipliedLast)
-        return CGBitmapContextGetAlphaInfo(self.port) in premultiplied
+    def is_bitmap(self):
+        """Whether the port is a bitmap (rather than a pdf or eps)"""
+        return CGBitmapContextGetWidth(self.port) > 0
 
     @property
     def clip_box(self):
@@ -123,7 +124,7 @@ class RenderState(threading.local):
 
 _state = RenderState()
 
-class RenderLock(object):
+class RenderLock:
     """Serializes Core Graphics calls across threads
 
     Renders run until their time slice elapses, then hand off to the next thread.
@@ -177,18 +178,29 @@ _render_lock = RenderLock()
 
 # pool the submodules' __all__ namespaces into our own
 from . import atoms, effects, colors, text, typography, bezier, image, geometry
-modules = atoms, effects, colors, text, typography, bezier, image, geometry
-ns = {}
-for module in modules:
-  ns.update( (a,getattr(module,a)) for a in module.__all__  )
-globals().update(ns)
-__all__ = list(ns.keys())
+from .atoms import *
+from .effects import *
+from .colors import *
+from .text import *
+from .typography import *
+from .bezier import *
+from .image import *
+from .geometry import *
+__all__ = []
+__all__ += atoms.__all__
+__all__ += effects.__all__
+__all__ += colors.__all__
+__all__ += text.__all__
+__all__ += typography.__all__
+__all__ += bezier.__all__
+__all__ += image.__all__
+__all__ += geometry.__all__
 
 # called by a Context to do the dependency injection™
 def bind(ctx):
   global _ctx
   _ctx = ctx
-  for module in modules:
+  for module in atoms, effects, colors, text, typography, bezier, image, geometry:
     # all of the gfx.* submodules refer to a global called _ctx to access the
     # parent context. before a user script is interpreted, the sandbox resets the
     # context which calls this method as a side-effect.

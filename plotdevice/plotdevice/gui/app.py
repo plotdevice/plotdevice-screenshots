@@ -6,8 +6,9 @@ import objc
 from glob import glob
 from ..lib.cocoa import *
 from PyObjCTools import AppHelper
-from .preferences import PlotDevicePreferencesController, get_default
+from .preferences import PlotDevicePreferencesController, editor_info
 from .document import ScriptController
+from .editor import MENU_COMMANDS, MENU_SHORTCUTS
 from ..lib.io import ExportSession
 from . import bundle_path, set_timeout
 
@@ -23,6 +24,7 @@ class PlotDeviceAppDelegate(NSObject):
 
     def awakeFromNib(self):
         self._prefsController = None
+        self._nib_shortcuts = {} # the default bindings stored in the nib's menu, keyed by tag
         self._docsController = NSDocumentController.sharedDocumentController()
         libDir = os.path.join(os.getenv("HOME"), "Library", "Application Support", "PlotDevice")
         try:
@@ -73,6 +75,28 @@ class PlotDeviceAppDelegate(NSObject):
         nc = NSNotificationCenter.defaultCenter()
         nc.addObserver_selector_name_object_(self, "menuDidAddItem:", NSMenuDidAddItemNotification, None)
         nc.addObserver_selector_name_object_(self, "menuDidBeginTracking:", NSMenuDidBeginTrackingNotification, None)
+        nc.addObserver_selector_name_object_(self, "bindingsChanged:", "BindingsChanged", None)
+
+    def bindingsChanged_(self, note):
+        # update the keyboard shortcut shown for each editor-specifc binding
+        arrows = {'up': NSUpArrowFunctionKey, 'down': NSDownArrowFunctionKey, 'left': NSLeftArrowFunctionKey, 'right': NSRightArrowFunctionKey}
+        modifiers = {'ctrl': NSControlKeyMask, 'alt': NSAlternateKeyMask, 'shift': NSShiftKeyMask, 'cmd': NSCommandKeyMask}
+        rebound = MENU_SHORTCUTS.get(editor_info('bindings'), {})
+        menus = [NSApp().mainMenu()]
+        for menu in menus:
+            for item in menu.itemArray():
+                if item.hasSubmenu():
+                    menus.append(item.submenu())
+                if item.action() != 'editorAction:':
+                    continue
+                command = MENU_COMMANDS[item.tag()]
+                key, mask = self._nib_shortcuts.setdefault(item.tag(), (item.keyEquivalent(), item.keyEquivalentModifierMask()))
+                if command in rebound:
+                    *held, name = (rebound[command] or '').split('-')
+                    key = arrows.get(name, name)
+                    mask = sum(modifiers[mod] for mod in held)
+                item.setKeyEquivalent_(key)
+                item.setKeyEquivalentModifierMask_(mask)
 
     def applicationDidFinishLaunching_(self, note):
         mm=NSApp().mainMenu()
@@ -83,13 +107,15 @@ class PlotDeviceAppDelegate(NSObject):
             flicker.setEnabled_(True)
             flicker.setHidden_(True)
             menu.submenu().insertItem_atIndex_(flicker,0)
+        self.bindingsChanged_(None)
 
         # If the sparkle framework was installed in our bundle, init an updater
         self.sparkle = None
         sparkle_path = bundle_path(fmwk='Sparkle')
         if os.path.exists(sparkle_path):
             objc.loadBundle('Sparkle', globals(), bundle_path=sparkle_path)
-            self.sparkle = objc.lookUpClass('SUUpdater').sharedUpdater()
+            Updater = objc.lookUpClass('SPUStandardUpdaterController')
+            self.sparkle = Updater.alloc().initWithStartingUpdater_updaterDelegate_userDriverDelegate_(True, None, None)
             self.updatesMenu.setTarget_(self.sparkle)
             self.updatesMenu.setAction_("checkForUpdates:")
             self.updatesMenu.setHidden_(False)

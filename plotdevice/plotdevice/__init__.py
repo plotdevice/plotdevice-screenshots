@@ -13,7 +13,7 @@
 """Quartz-powered vector machine
 
 Copyright ©2014–2026 Samizdat Drafting Co.
-A derivative of https://www.nodebox.net/code/index.php/Home by Frederik De Bleser & Tom De Smedt
+A derivative of https://www.nodebox.net/code/Home by Frederik De Bleser & Tom De Smedt
 
 All rights reserved.
 MIT Licensed (see README file for details)
@@ -21,7 +21,7 @@ MIT Licensed (see README file for details)
 import sys, re, os
 from sysconfig import get_config_var
 
-__version__ = '1.0.0'
+__version__ = '2.0.0rc1'
 __author__  = 'Christian Swinehart'
 __email__   = 'drafting@samizdat.co'
 __credits__ = 'Frederik De Bleser, Tom De Smedt, Just van Rossum, & Marcos Ojeda'

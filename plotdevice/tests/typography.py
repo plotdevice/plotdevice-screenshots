@@ -1,8 +1,10 @@
 # encoding: utf-8
+import tempfile
 import unittest
+from os.path import join
 from . import PlotDeviceTestCase, reference
 from plotdevice import *
-from plotdevice import DeviceError
+from plotdevice import DeviceError, _ctx
 
 class TypographyTests(PlotDeviceTestCase):
     @reference('typography/typography-basics.png')
@@ -142,6 +144,147 @@ class TypographyTests(PlotDeviceTestCase):
         for name in names:
             t.append(name, fill=name)
             t.append(' / ', weight='light')
+
+    def test_typography_src(self):
+        # a plain-text file takes the current style, while html & rtf files keep their own
+        size(300, 200)
+        font('Helvetica Neue', 18)
+        fill('green')
+        sources = {
+            'plain.txt': 'plain text file',
+            'page.html': '<html><body><p>some <b>bold</b> and <span style="color:#c00">red</span> html</p></body></html>',
+            'page.rtf': r'{\rtf1\ansi{\colortbl;\red0\green0\blue200;}some {\b bold} and {\cf1 blue} rtf}',
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            for name, markup in sources.items():
+                with open(join(folder, name), 'w') as f:
+                    f.write(markup)
+            plain = text(20, 40, src=join(folder, 'plain.txt'))
+            html = text(20, 80, src=join(folder, 'page.html'))
+            rtf = text(20, 160, 260, src=join(folder, 'page.rtf'))
+        self.assertEqual(plain.text, 'plain text file')
+        self.assertEqual((plain.font().family, plain.font().size), ('Helvetica Neue', 18))
+        self.assertEqual(html.text.strip(), 'some bold and red html')
+        self.assertEqual(rtf.text, 'some bold and blue rtf')
+
+        # unstyled runs use the current fill and colored ones keep theirs
+        rgb = lambda t: sorted(tuple(round(v, 2) for v in fill.rgba[:3]) for fill in t._paints.values())
+        green = tuple(round(v, 2) for v in Color('green').rgba[:3])
+        self.assertEqual(rgb(plain), [green])
+        self.assertEqual(rgb(html), sorted([green, (0.8, 0, 0)]))
+        (r, g, b), = [c for c in rgb(rtf) if c != green] # rtf's colors are calibrated rather than sRGB
+        self.assertTrue(b > 0.7 and max(r, g) < 0.2)
+        for t in plain, html, rtf:
+            self.assertGreater(t.bounds.w, 50)
+        _ctx.canvas._getImageData('png') # typesets every run
+
+    def test_plot_text_style(self):
+        # plot() restyles a copy of a Text the way text() would have set it
+        size(300, 200)
+        font('Helvetica Neue', 18)
+        def box(t):
+            (x, y), (w, h) = t.bounds
+            return tuple(round(v, 4) for v in (x, y, w, h))
+        lorem = 'Lorem ipsum dolor sit amet, consectetur adipiscing elit. ' * 2
+        styles = [dict(size=30), dict(font='Georgia'), dict(font=('Georgia', 12)), dict(weight='bold'), dict(align=RIGHT),
+                  dict(leading=2, indent=1.5), dict(tracking=80), dict(width='condensed'), dict(font='Georgia', size=12, align=CENTER)]
+        for frame in ('hello plot device', 20, 40), (lorem, 20, 40, 200), (lorem, 20, 40, 200, 80):
+            made = text(*frame, plot=False)
+            for style in styles:
+                self.assertEqual(box(plot(made, **style)), box(text(*frame, plot=False, **style)), style)
+            self.assertEqual(box(made), box(text(*frame, plot=False)))
+
+        # a number is the frame's width, where a string is the typeface's
+        made = text('hello plot device', 20, 40, plot=False)
+        self.assertEqual((plot(made, width=90).frame.w, plot(made, width=90).font().face), (90, 'HelveticaNeue'))
+        self.assertEqual(plot(made, width='condensed').font().face, 'HelveticaNeue-CondensedBold')
+
+        # keyword frame args override positional ones, in text() as in plot()
+        self.assertEqual(text('hello plot device', 20, 40, x=60, w=90, plot=False).frame, text('hello plot device', 60, 40, 90, plot=False).frame)
+        self.assertEqual(plot(made, 20, 40, x=60, w=90).frame, text('hello plot device', 60, 40, 90, plot=False).frame)
+        red = plot(made, fill='red')
+        self.assertEqual((tuple(red.fill.rgba), tuple(made.fill.rgba)), (tuple(Color('red').rgba), tuple(Color('black').rgba)))
+        self.assertEqual(red.font('Georgia').family, 'Georgia') # still a method
+        with self.assertRaises(DeviceError):
+            plot(made, bogus=1)
+
+        # only the attributes an arg affects are overwritten on runs with their own styling
+        def faces(t):
+            names, at, length = [], 0, t._store.length()
+            while at < length:
+                nsfont, run = t._store.attribute_atIndex_longestEffectiveRange_inRange_('NSFont', at, None, (0, length))
+                names.append(str(nsfont.fontName()))
+                at += run.length
+            return names
+        stylesheet('b', weight='bold', fill='blue')
+        stylesheet('i', italic=True)
+        mixed = text(20, 100, 260, xml='<b>bold</b> plain <i>ital</i>', plot=False)
+        each = ['HelveticaNeue-Bold', 'HelveticaNeue', 'HelveticaNeue-Italic']
+        for style, fonts, fills in (dict(fill='red'), each, 1), (dict(align=CENTER, leading=2), each, 2), (dict(tracking=80), each, 2), (dict(size=30), ['HelveticaNeue'], 2):
+            restyled = plot(mixed, **style)
+            self.assertEqual((faces(restyled), len(restyled._paints)), (fonts, fills), style)
+        self.assertEqual((faces(mixed), len(mixed._paints)), (each, 2))
+
+        # a page continued mid-paragraph keeps its first line flush
+        def first_indents(t):
+            graf, _ = t._store.attribute_atIndex_effectiveRange_('NSParagraphStyle', 0, None)
+            return graf.firstLineHeadIndent(), graf.headIndent()
+        for indent in 1.5, -1.5:
+            continued = text(lorem * 3, 20, 40, 200, 60, indent=indent, plot=False).overleaf()
+            first, rest = first_indents(plot(continued, leading=1.5))
+            self.assertEqual((first, first_indents(continued)), (rest, (rest, rest)))
+        _ctx.canvas._getImageData('png') # typesets every run
+
+        # update() restyles a Text in place the way plot() restyles its copy
+        made = text('hello plot device', 20, 40, plot=False)
+        made.update(size=30, width=90, alpha=.5)
+        self.assertEqual(box(made), box(text('hello plot device', 20, 40, 90, size=30, plot=False)))
+        self.assertEqual(made.alpha, .5)
+        made.update(dict(str='new words', width='condensed'))
+        self.assertEqual((made.text, made.font().face), ('new words', 'HelveticaNeue-CondensedBold'))
+        with self.assertRaises(DeviceError):
+            made.update(bogus=1)
+
+    def test_plot_text_content(self):
+        # plot() can set a copy of a Text with a new string, keeping the original's style & layout
+        size(400, 300)
+        font('Helvetica Neue', 18)
+        stylesheet('b', weight='bold', fill='blue')
+        def box(t):
+            (x, y), (w, h) = t.bounds
+            return tuple(round(v, 4) for v in (x, y, w, h))
+        lorem = 'Lorem ipsum dolor sit amet, consectetur adipiscing elit. '
+        contents = [dict(str='a short line'), dict(str=lorem * 2), dict(str='one\ntwo\n\nthree'), dict(xml='some <b>bold</b> words'), dict(str='')]
+        for frame, style in (((20, 40), {}), ((20, 40, 200), {}), ((20, 40, 200, 60), {}), ((150, 40), dict(align=CENTER, font='Georgia', fill='red'))):
+            for old in '', 'placeholder', lorem * 3:
+                label = text(old, *frame, plot=False, **style)
+                for content in contents:
+                    plotted, fresh = plot(label, **content), text(*frame, plot=False, **content, **style)
+                    self.assertEqual((plotted.text, box(plotted)), (fresh.text, box(fresh)), (frame, old, content))
+                    self.assertEqual(tuple(plotted.fill.rgba), tuple(fresh.fill.rgba))
+                self.assertEqual(label.text, old)
+        self.assertEqual(len(plot(label, xml='some <b>bold</b> words').select('b')), 1)
+        self.assertEqual(plot(label, xml='plain').select('b'), [])
+
+        # style args given with the new content apply to it
+        loud, fresh = plot(label, 20, 90, str='warning', size=30, fill='blue'), text('warning', 20, 90, plot=False, **dict(style, size=30, fill='blue'))
+        self.assertEqual((box(loud), tuple(loud.fill.rgba)), (box(fresh), tuple(fresh.fill.rgba)))
+
+        # flowed blocks stay where they were laid out
+        page = text(lorem, 20, 120, 110, 60, plot=False)
+        page.flow(3, layout=lambda col: setattr(col, 'x', col.idx * 120))
+        layout = lambda t: [(tuple(b.offset), tuple(b.size)) for b in t.blocks]
+        longer, shorter = plot(page, str=lorem * 5), plot(page, str='brief')
+        self.assertEqual((layout(longer), layout(shorter)), (layout(page), layout(page)))
+        self.assertEqual(len(page.blocks), 3)
+        self.assertTrue(all(b.text for b in longer.blocks) and longer.overleaf() is not None)
+        self.assertEqual([b.text for b in shorter.blocks], ['brief', '', ''])
+        self.assertEqual(layout(longer.overleaf()), layout(page))
+
+        # live=True resets the Text itself
+        self.assertIs(plot(label, live=True, str='changed'), label)
+        self.assertEqual(label.text, 'changed')
+        _ctx.canvas._getImageData('png') # typesets every run
 
     @reference('typography/typography-styles-inline.png')
     def test_typography_styles_inline(self):
@@ -425,6 +568,25 @@ class TypographyTests(PlotDeviceTestCase):
         self.assertEqual(list(t.stylesheet), [])
         self.assertEqual(sorted(stylesheet()), ['b', 'i'])
 
+        # deleting every style leaves existing text alone
+        u = text(10, 10, xml='<b>x</b>', plot=False)
+        stylesheet(all, None)
+        self.assertEqual(sorted(u.stylesheet), ['b', 'i'])
+
+    def test_stylesheet_all(self):
+        stylesheet('b', weight='bold')
+        stylesheet('i', italic=True)
+        before = stylesheet('b')
+        everything = stylesheet(all)
+        self.assertEqual(sorted(everything), ['b', 'i'])
+        everything['b']['weight'] = 'light'
+        self.assertEqual(stylesheet('b'), before)
+
+        self.assertEqual(stylesheet(all, None), {})
+        self.assertEqual(list(stylesheet()), [])
+        with self.assertRaises(DeviceError):
+            stylesheet(all, italic=True)
+
     def test_font_weights_before_partial_family_names(self):
         # 'bold' is a weight, not part of "Arial Rounded MT Bold"
         self.assertEqual(font('Helvetica', 'bold').weight, 'Bold')
@@ -455,6 +617,29 @@ class TypographyTests(PlotDeviceTestCase):
         self.assertEqual(font(face='SignPainter-HouseScript', weight='semibold').face, 'SignPainter-HouseScriptSemibold')
         with self.assertRaisesRegex(DeviceError, 'no matches for Postscript name "NotAFont-Bold"'):
             font(face='NotAFont-Bold')
+
+    def test_fonts_left_out_of_the_installed_list(self):
+        # macOS loads some fonts its lists omit (Times & Courier, here), and they work wherever a listed one does
+        from plotdevice.lib import foundry
+        for family, face in (('Times', 'Times-Italic'), ('Courier', 'Courier-Oblique')):
+            self.assertEqual(font(family, italic=True).face, face)
+            self.assertEqual(text('x', 10, 10, size=9, plot=False).font().face, face)
+            self.assertGreater(textpath('x', 10, 10, fill='red').bounds.width, 0)
+            font('Helvetica')
+            self.assertEqual(font(face=face).face, face)
+            self.assertEqual(text('x', 10, 10, face=face, plot=False).font().face, face)
+            stylesheet('aside', face=face)
+            self.assertEqual(Font(stylesheet()['aside']).face, face)
+        self.assertIn('Helvetica', fonts())
+        self.assertEqual(fonts(like='helvetica neu'), ['Helvetica Neue'])
+
+        # a face goes by its exact postscript name, not a family, display name, or other capitalization
+        for name in ('NotAFont-Bold', 'Times', 'Helvetica Oblique', 'helvetica'):
+            with self.assertRaisesRegex(DeviceError, 'no matches for Postscript name "%s"' % name):
+                font(face=name)
+            for lookup in (foundry.font_face, foundry.font_family, foundry.font_encoding):
+                with self.assertRaisesRegex(DeviceError, 'no matches for Postscript name'):
+                    lookup(name)
 
     def test_whole_family_names_skip_the_family_list(self):
         from plotdevice.lib import foundry
@@ -560,6 +745,11 @@ class TypographyTests(PlotDeviceTestCase):
         self.assertEqual([line.text for line in copied.lines], [line.text for line in t.lines])
         self.assertEqual(copied.frame, t.frame)
 
+    def test_self_closed_tags_cover_the_line_break_after_them(self):
+        t = text(20, 20, xml='one<br/>\ntwo', plot=False)
+        br, = t.select('br')
+        self.assertEqual((br.start, br.end), (3, 4))
+
     def test_lines_cover_the_text(self):
         # each line picks up where the last one ended, hyphenated or not
         size(300, 400)
@@ -589,6 +779,66 @@ class TypographyTests(PlotDeviceTestCase):
             return [tuple(round(v * dpx, 6) for v in (b.x, b.y, b.w, b.h)) for b in boxes]
         for width in (None, 100):
             self.assertEqual(bounds_px(cm, width), bounds_px(px, width))
+
+    def test_text_turns_around_the_middle_of_its_ascender_and_descender(self):
+        # without a height, the fulcrum sits midway between the first line's ascender and the last line's descender
+        size(400, 300)
+        font('Helvetica', 'bold', 72)
+        metrics = text('www', 20, 100, plot=False)._store.attribute_atIndex_effectiveRange_('NSFont', 0, None)[0]
+        ascender, descent = metrics.ascender(), -metrics.descender()
+        for leading in (0.8, 1.2, 2.0):
+            line, block = text('www', 20, 100, leading=leading, plot=False), text('www', 20, 100, leading=leading, plot=False)
+            block._use_textkit()
+            self.assertIsNone(line._engine) # one from each typesetter
+            for t in (line, block):
+                self.assertAlmostEqual(t._fulcrum.y, 100 + (descent - ascender) / 2, places=3)
+            self.assertAlmostEqual(line._fulcrum.x, block._fulcrum.x, places=3)
+
+        # the last line is the last one with glyphs on it
+        stacked = text('two\nlines', 20, 100, plot=False)
+        bottom = stacked.lines[-1].baseline.y + descent
+        self.assertAlmostEqual(stacked._fulcrum.y, (100 - ascender + bottom) / 2, places=3)
+        self.assertAlmostEqual(text('www\n', 20, 100, plot=False)._fulcrum.y, line._fulcrum.y, places=3)
+
+        # a height asked for is turned around its own middle
+        boxed = text('www', 20, 100, 300, 200, plot=False)
+        self.assertAlmostEqual(boxed._fulcrum.y, boxed.frame.y + 100, places=3)
+
+        # the drawn text and its path share the point
+        rotate(180)
+        turned = text('www', 20, 100, plot=False)
+        ty, top = turned._screen_matrix[5], 100 - turned._headroom
+        self.assertAlmostEqual((ty + top) / 2, turned.path.center.y, places=3)
+        self.assertAlmostEqual(turned.path.center.y, line._fulcrum.y, places=3)
+
+    def test_text_center_can_be_set(self):
+        # a center that's been set keeps its place relative to x & y, and None goes back to the default
+        size(400, 300)
+        font('Helvetica', 'bold', 48)
+        t = text('twelve', 150, 150, plot=False)
+        default = t.center
+        t.center = t.baseline
+        t.x += 50
+        self.assertEqual(tuple(t.center), (200, 150))
+        self.assertEqual(tuple(t.copy().center), (200, 150))
+        for path in (t.path, t.lines[0].path):
+            self.assertEqual(tuple(path.center), (200, 150))
+
+        # a turn leaves that point where it is
+        t.rotate(90)
+        origin = Transform(t._screen_matrix).apply(Point(0, t._headroom))
+        self.assertEqual(tuple(round(v, 6) for v in origin), (200, 150))
+
+        t.center = None
+        self.assertAlmostEqual(t.center.x, default.x + 50, places=6)
+        self.assertAlmostEqual(t.center.y, default.y, places=6)
+        with self.assertRaises(DeviceError):
+            t.center = (float('nan'), 0)
+
+        # it can be given as the text is made, outlined or not
+        for made in (text('twelve', 150, 150, center=(150, 150), plot=False), textpath('twelve', 150, 150, center=(150, 150)),
+                     text('twelve', 150, 150, center=(150, 150), outline=True, plot=False), plot(t, center=(150, 150))):
+            self.assertEqual(tuple(made.center), (150, 150))
 
     def test_flowed_blocks_left_empty_use_the_texts_font(self):
         # blocks the text no longer reaches after a flow are measured with the Text's own font
@@ -625,7 +875,7 @@ class TypographyTests(PlotDeviceTestCase):
                 mask = drawn(dpr, 'black', False, at)
                 dark = [max(mask[i * 4:i * 4 + 3]) < 8 for i in range(w * h)]
                 inside = [i for i in range(w * h) if all(dark[j] for j in (i - 2, i + 2, i - 2 * w, i + 2 * w) if 0 <= j < w * h)]
-                for paint in (Pattern(plaid), Pattern(plaid, 13, 7, width=40), tile):
+                for paint in (Pattern(plaid), Pattern(plaid, width=40, x=13, y=7), tile):
                     got, want = drawn(dpr, paint, False, at), drawn(dpr, paint, True, at)
                     off = sum(1 for i in inside if max(abs(got[i * 4 + k] - want[i * 4 + k]) for k in range(3)) > 8)
                     self.assertLess(off, len(inside) / 100, (at, dpr)) # a bitmap tile's seams may resample differently

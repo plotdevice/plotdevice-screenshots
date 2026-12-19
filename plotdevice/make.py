@@ -10,7 +10,7 @@ Subcommands:
     clean        remove build artifacts
     distclean    also remove the embedded Python frameworks and deps/local
 """
-import argparse, os, sys, json, plistlib, tempfile
+import argparse, os, re, sys, json, plistlib, tempfile
 from glob import glob
 from shutil import rmtree, copy
 from subprocess import call, run, Popen, PIPE
@@ -21,7 +21,8 @@ sys.path.insert(0, ROOT)
 is_framework = realpath(sys.executable).startswith(join(ROOT, 'deps/frameworks', ''))
 
 APP_NAME = 'PlotDevice'
-SPARKLE_VERSION = '2.1.0'
+SPARKLE_VERSION = '2.9.6' # the last release supporting macOS 11
+SPARKLE_PUBLIC_KEY = '5zC8ra0z+Qwf1DaDi/dqPbwv82xuVQcNkoWb/tOh5Vo=' # EdDSA, with the private key in the login keychain
 SPARKLE_URL = 'https://github.com/sparkle-project/Sparkle/releases/download/%(v)s/Sparkle-%(v)s.tar.xz' % {'v': SPARKLE_VERSION}
 
 ## Helpers ##
@@ -96,6 +97,9 @@ def cmd_dev(args):
             with open(join(site_packages, '00-pycache-prefix.pth'), 'w') as f:
                 f.write('import sys; sys.pycache_prefix = %r\n' % join(ROOT, venv_dir, 'pycache'))
         print("\nA local development environment has been set up in %s" % venv_dir)
+    else:
+        # if the venv already exists, just rebuild the extension
+        spawn([join(venv_dir, 'bin/python3'), 'setup.py', 'build_ext', '--inplace'])
 
     shell = basename(os.environ.get('SHELL', ''))
     activate = {'fish':'activate.fish', 'csh':'activate.csh', 'tcsh':'activate.csh'}.get(shell, 'activate')
@@ -273,8 +277,8 @@ def cmd_py2app(args):
 ## Packaging Commands (really only useful to the maintainer) ##
 
 def cmd_dist(args):
-    import plotdevice
-    VERSION = plotdevice.__version__
+    with open('plotdevice/__init__.py', encoding='utf-8') as f:
+        VERSION = re.search(r"^__version__ = '(.+)'$", f.read(), re.M).group(1)
 
     APP = 'dist/PlotDevice.app'
     ZIP = 'dist/PlotDevice_app-%s.zip' % VERSION
@@ -288,66 +292,89 @@ def cmd_dist(args):
         CFBundleVersion=last_commit(),
         CFBundleShortVersionString=VERSION,
         SUFeedURL='https://plotdevice.io/app.xml',
-        SUEnableSystemProfiling='YES'
+        SUEnableSystemProfiling='YES',
+        SUPublicEDKey=SPARKLE_PUBLIC_KEY
     )
 
     # download Sparkle (if necessary) and copy it into the bundle
     ORIG = 'deps/frameworks/Sparkle.framework'
     SPARKLE = join(APP, 'Contents/Frameworks/Sparkle.framework')
     if not exists(ORIG):
-        os.makedirs(dirname(ORIG), exist_ok=True)
         print("Downloading Sparkle.framework")
-        os.system('curl -L -# %s | xz -dc | tar xf - -C %s %s' % (SPARKLE_URL, dirname(ORIG), basename(ORIG)))
+        with tempfile.TemporaryDirectory() as tmp:
+            tarball = join(tmp, basename(SPARKLE_URL))
+            spawn(['curl', '-L', '-#', '--fail', '-o', tarball, SPARKLE_URL])
+            # keep sparkle's command line tools in deps/frameworks/sparkle-bin
+            spawn(['tar', 'xf', tarball, '-C', dirname(ORIG), '-s', r',^\./bin,./sparkle-bin,', './' + basename(ORIG), './bin'])
     os.makedirs(dirname(SPARKLE), exist_ok=True)
     spawn(['ditto', ORIG, SPARKLE])
 
-    # code-sign the app and embedded frameworks, then verify
-    def codesign(root, name=None, exec_=False, entitlement=False):
-        test = []
-        if name:
-            test += ['-name', name]
-        if exec_:
-            test += ['-perm', '-u=x']
+    # drop the sandbox-only xpc services
+    rmtree(join(SPARKLE, 'Versions/B/XPCServices'))
+    os.unlink(join(SPARKLE, 'XPCServices'))
 
-        codesign_cmd = ['codesign', '--deep', '--strict', '--timestamp', '-o', 'runtime', '-f', '-v', '-s', 'Developer ID Application']
-        if entitlement:
-            codesign_cmd += ['--entitlements', 'app/PlotDevice.entitlements']
+    def codesign(*paths, entitlements=False):
+        cmd = ['codesign', '--strict', '--timestamp', '-o', 'runtime', '-f', '-v', '-s', 'Developer ID Application']
+        if entitlements:
+            cmd += ['--entitlements', 'app/PlotDevice.entitlements']
+        spawn([*cmd, *paths])
 
-        if test:
-            spawn(['find', root, '-type', 'f', *test, '-exec', *codesign_cmd, "{}", ";"])
-        else:
-            spawn([*codesign_cmd, root])
-
+    MACH_O = {b'\xca\xfe\xba\xbe', b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe'} # universal, 64-bit & 32-bit headers
     for framework in ('Python', 'PythonT'):
         PYTHON = join(APP, 'Contents/Frameworks/%s.framework' % framework)
-        codesign('%s/Versions/Current/lib' % PYTHON, name="*.dylib")
-        codesign('%s/Versions/Current/lib' % PYTHON, name="*.o")
-        codesign('%s/Versions/Current/lib' % PYTHON, name="*.a")
-        codesign('%s/Versions/Current/lib' % PYTHON, exec_=True)
-        codesign('%s/Versions/Current/bin' % PYTHON, exec_=True)
-        codesign('%s/Versions/Current/bin' % PYTHON, name="python3.*", entitlement=True)
-        codesign('%s/Versions/Current/Resources/Python.app' % PYTHON, entitlement=True)
+        CURRENT = join(PYTHON, 'Versions/Current')
+
+        # drop the un-signable static library & object file meant for embedding python
+        for static in glob(join(CURRENT, 'lib/python3.*/config-*/*.[ao]')):
+            os.remove(static)
+
+        # sign binaries in lib & bin, but only give entitlements to the interpreters
+        libraries, interpreters = [], []
+        for subdir in ('lib', 'bin'):
+            for dirpath, _, filenames in os.walk(join(CURRENT, subdir)):
+                for fn in filenames:
+                    pth = join(dirpath, fn)
+                    if os.path.islink(pth):
+                        continue
+                    with open(pth, 'rb') as f:
+                        if f.read(4) not in MACH_O:
+                            continue
+                    (interpreters if subdir == 'bin' else libraries).append(pth)
+        codesign(*libraries)
+        codesign(*interpreters, entitlements=True)
+        codesign(join(CURRENT, 'Resources/Python.app'), entitlements=True)
         codesign(PYTHON)
 
-    codesign('%s/Versions/Current/Updater.app' % SPARKLE)
+    codesign(join(SPARKLE, 'Versions/B/Autoupdate'), join(SPARKLE, 'Versions/B/Updater.app'))
     codesign(SPARKLE)
 
-    codesign(APP, entitlement=True)
-    spawn(['codesign', '--verify', '--deep', '-vv', APP])
+    codesign(APP, entitlements=True)
+    spawn(['codesign', '--verify', '--deep', '--strict', '-vv', APP])
 
     # create versioned zipfile of the app & notarize it
     spawn(['ditto', '-ck', '--keepParent', APP, ZIP])
     spawn(['xcrun', 'notarytool', 'submit', ZIP, '--keychain-profile', 'AC_NOTARY', '--wait'])
 
+    # check the submit result and display any errors
+    history = run(['xcrun', 'notarytool', 'history', '--keychain-profile', 'AC_NOTARY', '--output-format', 'json'], check=True, capture_output=True, text=True)
+    latest = json.loads(history.stdout)['history'][0]
+    if latest['status'] != 'Accepted':
+        spawn(['xcrun', 'notarytool', 'log', latest['id'], '--keychain-profile', 'AC_NOTARY'])
+        rejected = "Notarization of %s was %s" % (latest['name'], latest['status'].lower())
+        sys.exit(rejected)
+
     # staple notarization ticket and regenerate zip
     spawn(['xcrun', 'stapler', 'staple', APP])
     spawn(['ditto', '-ck', '--keepParent', APP, ZIP])
+
+    # sign the final zip so sparkle will accept it as an update
+    signed = run(['deps/frameworks/sparkle-bin/sign_update', '-p', ZIP], check=True, capture_output=True, text=True)
 
     # write out the release metadata for plotdevice-site to consume/merge
     with open('dist/release.json', 'w') as f:
         release = dict(zipfile=basename(ZIP), bytes=getsize(ZIP),
                         version=VERSION, revision=last_commit(),
-                        timestamp=timestamp())
+                        timestamp=timestamp(), edSignature=signed.stdout.strip())
         json.dump(release, f)
 
     print("\nBuilt PlotDevice.app, %s, and release.json in ./dist" % basename(ZIP))

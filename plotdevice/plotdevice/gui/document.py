@@ -29,7 +29,7 @@ class PlotDeviceDocument(NSDocument):
         self.source = None # string read in from file
         self.source_enc = 'utf-8' # or the contents of a coding: comment
         self.script = None # window controller
-        return super(PlotDeviceDocument,self).init()
+        return super().init()
 
     def makeWindowControllers(self):
         self.script = ScriptController.alloc().initWithWindowNibName_("PlotDeviceDocument")
@@ -54,7 +54,7 @@ class PlotDeviceDocument(NSDocument):
     #
     def setFileURL_(self, url):
         self.stationery = None
-        super(PlotDeviceDocument, self).setFileURL_(url)
+        super().setFileURL_(url)
         # make sure the vm knows about saved/renamed files
         if self.script and self.path:
             self.script.path = self.path
@@ -78,7 +78,7 @@ class PlotDeviceDocument(NSDocument):
     def updateChangeCount_(self, chg):
         # changes = {0:"NSChangeDone", 1:"NSChangeUndone", 2:"NSChangeCleared", 3:"NSChangeReadOtherContents", 4:"NSChangeAutosaved", 5:"NSChangeRedone", 256:"NSChangeDiscardable", }
         # print changes[chg]
-        super(PlotDeviceDocument, self).updateChangeCount_(chg)
+        super().updateChangeCount_(chg)
 
     ## Autosave & restoration on re-launch
 
@@ -87,12 +87,12 @@ class PlotDeviceDocument(NSDocument):
         return get_default('autosave')
 
     def encodeRestorableStateWithCoder_(self, coder):
-        super(PlotDeviceDocument, self).encodeRestorableStateWithCoder_(coder)
+        super().encodeRestorableStateWithCoder_(coder)
         if self.stationery and not self.undoManager().canUndo():
             coder.encodeObject_forKey_(self.stationery, "plotdevice:stationery")
 
     def restoreStateWithCoder_(self, coder):
-        super(PlotDeviceDocument, self).restoreStateWithCoder_(coder)
+        super().restoreStateWithCoder_(coder)
         self.stationery = coder.decodeObjectOfClass_forKey_(NSString, "plotdevice:stationery")
         if self.stationery:
             self.script.setStationery_(self.stationery)
@@ -111,10 +111,12 @@ class PlotDeviceDocument(NSDocument):
         self.performSelectorOnMainThread_withObject_waitUntilDone_("_refresh", None, True)
 
     def _refresh(self):
-        doc_mtime = self.fileModificationDate().timeIntervalSince1970()
-        file_mtime = os.path.getmtime(self.fileURL().fileSystemRepresentation())
-        if file_mtime > doc_mtime:
-            self.revertToContentsOfURL_ofType_error_(self.fileURL(), self.fileType(), None)
+        url = self.fileURL()
+        url.removeCachedResourceValueForKey_(NSURLContentModificationDateKey)
+        ok, file_date, err = url.getResourceValue_forKey_error_(None, NSURLContentModificationDateKey, None)
+        is_newer = file_date.timeIntervalSinceDate_(self.fileModificationDate()) > 0
+        if is_newer and not self.isDocumentEdited():
+            self.revertToContentsOfURL_ofType_error_(url, self.fileType(), None)
 
 # `file's owner' in PlotDeviceDocument.xib
 class ScriptController(NSWindowController):
@@ -172,7 +174,7 @@ class ScriptController(NSWindowController):
 
     def initWithWindowNibName_(self, nib):
         self._init_state()
-        return super(ScriptController, self).initWithWindowNibName_(nib)
+        return super().initWithWindowNibName_(nib)
 
     def _init_state(self):
         self.vm = Sandbox(self)
@@ -299,7 +301,7 @@ class ScriptController(NSWindowController):
                         break
                 it = it.superview()
             coder.encodeObject_forKey_(split_frames, "plotdevice:split_rects")
-        super(ScriptController, self).encodeRestorableStateWithCoder_(coder)
+        super().encodeRestorableStateWithCoder_(coder)
 
 
     def restoreStateWithCoder_(self, coder):
@@ -315,7 +317,7 @@ class ScriptController(NSWindowController):
                     if not split_frames:
                         break
                 it = it.superview()
-        super(ScriptController, self).restoreStateWithCoder_(coder)
+        super().restoreStateWithCoder_(coder)
 
     ## Window behavior
 
@@ -330,15 +332,8 @@ class ScriptController(NSWindowController):
             set_timeout(self.editorView, 'focus', 0.1)
 
     def windowWillUseStandardFrame_defaultFrame_(self, win, rect):
-        scroll = self.graphicsView.enclosingScrollView()
         frame = win.frame()
-        current = frame.size
-        gworld = NSSize(*(self.graphicsView.canvasSize or self.graphicsView.frame().size))
-        scrollview = scroll.frame().size
-        best_w = gworld.width + current.width - scrollview.width
-        best_h = gworld.height + current.height - scrollview.height
-        merged = NSIntersectionRect(rect, (rect.origin, (best_w, best_h)))
-
+        merged = self._fittedFrame(rect)
         if merged.size.width<300 or merged.size.height<222:
             # whatever appkit code makes the decision to zoom does crazy stuff if you pass it a
             # standard-frame of a fixed min size. no clue why it bobbles the height. the real ‘solution’
@@ -350,6 +345,17 @@ class ScriptController(NSWindowController):
         merged.origin.x = round(center['x'] - merged.size.width/2.0)
         merged.origin.y = round(center['y'] - merged.size.height/2.0)
         return merged
+
+    @objc.python_method
+    def _fittedFrame(self, rect):
+        # pick a window frame that fits the canvas (but is no larger than `rect`)
+        scroll = self.graphicsView.enclosingScrollView()
+        current = self.window().frame().size
+        gworld = NSSize(*(self.graphicsView.canvasSize or self.graphicsView.frame().size))
+        scrollview = scroll.frame().size
+        best_w = gworld.width + current.width - scrollview.width
+        best_h = gworld.height + current.height - scrollview.height
+        return NSIntersectionRect(rect, (rect.origin, (best_w, best_h)))
 
     def windowShouldZoom_toFrame_(self, win, rect):
         # catch the occasions where we don't modify the size and cancel the zoom

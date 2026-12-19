@@ -18,9 +18,7 @@ for i in range(20):
     # parens is part of the call to the choice() command.
     fill(choice( (white,red,black) ))
 
-    # The TradeMark, Registered and Copyright signs are
-    # Unicode characters. You should prefix the string with
-    # a 'u', for Unicode.
+    # Draw the TradeMark, Registered, and Copyright signs
     text("™", random(500),random(400))
     text("®", random(500),random(400))
     text("©", random(500),random(400))

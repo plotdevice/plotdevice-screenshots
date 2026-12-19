@@ -78,7 +78,7 @@ def _commit_all(grobs, held=False):
         committed.append(grob._commit(copying))
     return tuple(committed)
 
-class Frob(object):
+class Frob:
     """A FoRmatting OBject encapsulates changes to the graphics context state.
 
     It can be appended to the current canvas for a one-shot change or pushed onto the
@@ -247,11 +247,11 @@ class Effect(Frob):
             self._fx['shadow'] = Effect._validate('shadow', spec)
     shadow = property(_get_shadow, _set_shadow)
 
-class Shadow(object):
+class Shadow:
     kwargs = ('color','blur','offset')
 
     def __init__(self, *args, **kwargs):
-        super(Shadow, self).__init__()
+        super().__init__()
         if args and isinstance(args[0], Shadow):
             self._color, self._blur, self._offset = args[0]._color, args[0]._blur, args[0]._offset
             for attr, val in kwargs.items():
@@ -296,8 +296,7 @@ class Shadow(object):
         port = gfx._state.port
         box = gfx._state.layer_box(owner)
         (dx, dy), blur = self._device_offset, self._device_blur
-        in_bitmap = CGBitmapContextGetWidth(port) > 0
-        rgba = in_bitmap and CGBitmapContextGetAlphaInfo(port) not in _OPAQUE \
+        rgba = gfx._state.is_bitmap and CGBitmapContextGetAlphaInfo(port) not in _OPAQUE \
                and CGColorSpaceGetModel(CGBitmapContextGetColorSpace(port)) == kCGColorSpaceModelRGB
         wide = blur > _CG_BLUR_LIMIT
         reach = None
@@ -382,6 +381,9 @@ class Stencil(Frob):
         from .text import Text
         from .bezier import Bezier
         from .image import Image, Snapshot
+        if channel not in (None, 'alpha', 'black', 'white', 'red', 'green', 'blue', 'outline'):
+            badchannel = "clip() and mask() take a channel of 'alpha', 'black', 'white', 'red', 'green', 'blue', or 'outline' (not %r)" % channel
+            raise DeviceError(badchannel)
         if hasattr(stencil, 'commit'):
             stencil = Snapshot(stencil) # wrap raw canvas references in a Snapshot
         if isinstance(stencil, Snapshot) and not channel:

@@ -57,6 +57,16 @@ class CompositingTests(PlotDeviceTestCase):
         with clip(poly(64,64, 50, sides=5)):
             image('tests/_in/plaid.png')
 
+    def test_image_data_takes_bytes_or_base64(self):
+        from base64 import b64encode
+        with open('tests/_in/plaid.png', 'rb') as f:
+            raw = f.read()
+        by_path = image('tests/_in/plaid.png', plot=False).size
+        self.assertEqual(image(data=raw, plot=False).size, by_path)
+        self.assertEqual(image(data='base64,' + b64encode(raw).decode(), plot=False).size, by_path)
+        with self.assertRaises(DeviceError):
+            image(data=raw.decode('latin-1'), plot=False)
+
     @reference('compositing/clip-image.png')
     def test_clip_image(self):
         # ref/Compositing/commands/clip()
@@ -89,7 +99,7 @@ class CompositingTests(PlotDeviceTestCase):
     @reference('compositing/clip-vector-image-rotate.png')
     def test_clip_image_vector_rotate(self):
         size(125, 125)
-        rotate(30)
+        rotate(-30)
         with clip(image('tests/_in/tiny-triangle.pdf', width=125, height=125)):
             image('tests/_in/plaid.png')
 
@@ -97,7 +107,7 @@ class CompositingTests(PlotDeviceTestCase):
     def test_clip_image_vector_transform(self):
         size(125, 125)
         scale(1.5)
-        rotate(20)
+        rotate(-20)
         with clip(image('tests/_in/tiny-triangle.pdf', width=83, height=83)):
             image('tests/_in/plaid.png')
 
@@ -116,7 +126,7 @@ class CompositingTests(PlotDeviceTestCase):
         size(125, 125)
         translate(20, 40)
         scale(1.3)
-        rotate(20)
+        rotate(-20)
         with clip(image('tests/_in/tiny-triangle.pdf', width=83, height=83), channel='outline'):
             image('tests/_in/plaid.png')
 
@@ -366,6 +376,10 @@ class CompositingTests(PlotDeviceTestCase):
         for stencil in ('red', 42, None):
             with self.assertRaisesRegex(DeviceError, "take a Bezier, Image, Text, or Canvas stencil"):
                 with clip(stencil):
+                    pass
+        for channel in ('foo', 'Alpha'):
+            with self.assertRaisesRegex(DeviceError, "take a channel of"):
+                with mask(oval(0, 0, 10, 10, plot=False), channel=channel):
                     pass
 
 def suite():

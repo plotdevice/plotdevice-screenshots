@@ -49,7 +49,7 @@ class Bequest(type):
     """
 
     def __init__(cls, name, bases, dct):
-        super(Bequest, cls).__init__(name, bases, dct)
+        super().__init__(name, bases, dct)
         if not (name=='Grob' or name.endswith('Mixin')):
             info = defaultdict(set)
             for typ in cls.__mro__:
@@ -104,7 +104,10 @@ class Grob(object, metaclass=Bequest):
         if isinstance(mapping, dict):
             kwargs = mapping
         for attr, val in kwargs.items():
-            setattr(self, attr, val)
+            if not hasattr(self, attr):
+                badattr = "Unknown property '%s' for object of class %r" % (attr, self.__class__.__name__)
+                raise DeviceError(badattr)
+            setattr(self, attr, _copy_attr(val))
 
     @classmethod
     def validate(cls, kwargs):
@@ -141,7 +144,7 @@ class EffectsMixin(Grob):
     opts = ('alpha','blend','shadow')
 
     def __init__(self, **kwargs):
-        super(EffectsMixin, self).__init__(**kwargs)
+        super().__init__(**kwargs)
         for attr in EffectsMixin.opts:
             if attr in kwargs:
                 setattr(self, attr, kwargs[attr])
@@ -176,14 +179,8 @@ class FrameMixin(Grob):
     opts = ('x','y','w','h','width','height')
 
     def __init__(self, **kwargs):
-        super(FrameMixin, self).__init__(**kwargs)
-
-        x, y = kwargs.get('x',0), kwargs.get('y',0)
-        h = kwargs.get('h',kwargs.get('height',None))
-        w = kwargs.get('w',kwargs.get('width',None))
-        if isinstance(w, str):
-            w = None # ignore width if it's passing a font style
-        self._frame = Region(x,y,w,h)
+        super().__init__(**kwargs)
+        self._frame = Region(0, 0, None, None) # let subclasses call parse_frame() on their own
 
     @property
     def frame(self):
@@ -219,6 +216,11 @@ class FrameMixin(Grob):
             self._resized()
     h = height = property(_get_height, _set_height)
 
+    def _place(self, frame):
+        # a None dimension is unbounded rather than omitted
+        for attr, val in frame.items():
+            setattr(self, attr, val)
+
     def _resized(self):
         pass # overridden by Text & TextBlock
 
@@ -229,7 +231,7 @@ class ColorMixin(Grob):
     opts = ('fill','stroke',)
 
     def __init__(self, **kwargs):
-        super(ColorMixin, self).__init__(**kwargs)
+        super().__init__(**kwargs)
         for attr in ColorMixin.opts:
             if attr in kwargs:
                 setattr(self, attr, kwargs[attr])
@@ -251,9 +253,10 @@ class TransformMixin(Grob):
     Adds the _transform and _transformmode attributes to the class."""
     ctxAttrs = ('_transform', '_transformmode',)
     sharedAttrs = ('_transformmode',)
+    opts = ('center',)
 
     def __init__(self, **kwargs):
-        super(TransformMixin, self).__init__(**kwargs)
+        super().__init__(**kwargs)
 
     def _get_transformmode(self):
         return self._transformmode
@@ -299,7 +302,7 @@ class PenMixin(Grob):
     opts = ('nib','cap','join','dash','strokewidth','capstyle','joinstyle','dashstyle',)
 
     def __init__(self, **kwargs):
-        super(PenMixin, self).__init__(**kwargs)
+        super().__init__(**kwargs)
         for attr, val in kwargs.items():
             if attr in PenMixin.opts:
                 setattr(self, attr, val)
@@ -353,7 +356,7 @@ class StyleMixin(Grob):
     opts = fontOpts + layoutOpts + aatOpts + ('style', 'fill')
 
     def __init__(self, **kwargs):
-        super(StyleMixin, self).__init__(**kwargs)
+        super().__init__(**kwargs)
 
         # ignore `width` if it's a column-width rather than typeface width
         if not isinstance(kwargs.get('width', ''), str):
@@ -414,7 +417,7 @@ class StyleMixin(Grob):
 
 re_var = re.compile(r'[A-Za-z_][A-Za-z0-9_]*$')
 re_punct = re.compile(r'([^\!\'\#\%\&\'\(\)\*\+\,\-\.\/\:\;\<\=\>\?\@\[\/\]\^\_\{\|\}\~])$')
-class Variable(object):
+class Variable:
     def __init__(self, name, type, *args, **kwargs):
         # var(name, TEXT, value, label=)
         # var(name, BOOLEAN, value, label=)

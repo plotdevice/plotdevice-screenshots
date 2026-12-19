@@ -51,7 +51,7 @@ def pdf_text(text):
         return b'(%s)' % re.sub(rb'([\\()])', rb'\\\1', text.encode('ascii'))
     return b'<FEFF%s>' % text.encode('utf-16-be').hex().upper().encode()
 
-class Distiller(object):
+class Distiller:
     """Construct an incremental update fixing a Quartz PDF's blending and PDF/X"""
 
     def __init__(self, pdf, space, intent=None, title=None):
@@ -266,7 +266,7 @@ class Distiller(object):
         y, mo, d, h, mi, sec, z, sign, oh, om = [g.decode() if g else g for g in m.groups()]
         return '%s-%s-%sT%s:%s:%s%s' % (y, mo, d, h, mi, sec, 'Z' if z or not sign else '%s%s:%s' % (sign, oh, om))
 
-class PaperbackWriter(object):
+class PaperbackWriter:
     """Draws each frame it's given as the next page of one PDF file"""
 
     def __init__(self, fname, zoom=1.0, press=None):
@@ -310,7 +310,7 @@ class PaperbackWriter(object):
 
 ### Session objects which wrap the GCD-based export managers ###
 
-class ExportSession(object):
+class ExportSession:
     unfinished = set() # the app waits on these to quit
 
     def __init__(self):
@@ -418,16 +418,25 @@ class ExportSession(object):
             self.shutdown() # call the handler immediately
 
 re_padded = re.compile(r'{(\d+)}')
+re_zoomed = re.compile(r'@(\d+)[xX](?=\.\w+$)') # density suffixes like 'icon@2x.png'
+
+def _zoom_for(fname, format, zoom):
+    # return the explicit zoom if present, otherwise check for an `@2x`-style suffix
+    if zoom is not None:
+        return zoom
+    named = format not in ('pdf', 'eps') and re_zoomed.search(fname)
+    return float(named.group(1)) if named else 1.0
+
 class ImageExportSession(ExportSession):
-    def __init__(self, fname, format='pdf', zoom=1.0, first=1, last=None, single=False, output=None, **rest):
+    def __init__(self, fname, format='pdf', zoom=None, first=1, last=None, single=False, output=None, **rest):
         from ..gfx.profiles import Output, CMYK # circular import
-        super(ImageExportSession, self).__init__()
+        super().__init__()
         self.first = first
         self.single_file = single or first==last
         if last is not None:
             self.begin(pages=last-first+1)
         self.format = format
-        self.zoom = zoom
+        self.zoom = _zoom_for(fname, format, zoom)
         self.output = output or Output.parse(None, format)
         self.view_based = format == 'eps' # only an NSView can generate EPS
         cmyk_bitmap = self.output.mode == CMYK and format in ('jpeg', 'jpg', 'tiff')
@@ -441,7 +450,7 @@ class ImageExportSession(ExportSession):
             if pad:
                 fname = re_padded.sub(pad%first, fname, count=1)
             if format == 'pdf':
-                self.writer = PaperbackWriter(fname, zoom, self.output.press)
+                self.writer = PaperbackWriter(fname, self.zoom, self.output.press)
             else:
                 self.writer = Pages.alloc().initWithFile_(fname)
         else:
@@ -449,8 +458,10 @@ class ImageExportSession(ExportSession):
             if pad:
                 name_tmpl = re_padded.sub(pad, fname, count=1)
             else:
-                basename, ext = os.path.splitext(fname)
-                name_tmpl = "".join([basename, '-%04d', ext])
+                # number before any density suffix (e.g., 'icon-0001@2x.png')
+                named = format not in ('pdf', 'eps') and re_zoomed.search(fname)
+                cut = named.start() if named else len(os.path.splitext(fname)[0])
+                name_tmpl = fname[:cut] + '-%04d' + fname[cut:]
             self.writer = Pages.alloc().initWithPattern_(name_tmpl)
             self.writer.setPageCount_(first - 1) # files are numbered by frame
 
@@ -487,9 +498,9 @@ class MovieExportSession(ExportSession):
         bigger = [rate for rate in MovieExportSession.BITRATES if rate >= wanted]
         return bigger[0] if bigger else MovieExportSession.BITRATES[-1]
 
-    def __init__(self, fname, format='mov', first=1, last=None, fps=30, bitrate=None, loop=0, codec=HEVC, zoom=1.0, output=None, **rest):
+    def __init__(self, fname, format='mov', first=1, last=None, fps=30, bitrate=None, loop=0, codec=HEVC, zoom=None, output=None, **rest):
         from ..gfx.profiles import Output, Profile, P3, SRGB
-        super(MovieExportSession, self).__init__()
+        super().__init__()
         self.first = first
         try:
             os.unlink(fname)
@@ -503,7 +514,7 @@ class MovieExportSession(ExportSession):
         self.loop = loop
         self.bitrate = bitrate # None = auto
         self.codec = codec
-        self.zoom = zoom
+        self.zoom = _zoom_for(fname, format, zoom)
         self.output = output or Output.parse(None, format)
         rec709, rec2020 = Profile.SYSTEM_VIDEO
         self.video_colors = {P3: 'p3', SRGB: 'srgb', rec709: 'rec709', rec2020: 'rec2020'}.get(self.output.profile.key) # Video's names
@@ -518,7 +529,7 @@ class MovieExportSession(ExportSession):
 
     def shutdown(self):
         self.failed = self.failed or self.discard_if_failed()
-        super(MovieExportSession, self).shutdown()
+        super().shutdown()
 
     def add(self, canvas, render=None):
         """Render the canvas and add it to the file"""

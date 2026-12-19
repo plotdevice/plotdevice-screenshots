@@ -7,7 +7,7 @@ from plotdevice import *
 from plotdevice import _ctx, gfx, lib, DeviceError
 import objc
 
-class _Poison(object):
+class _Poison:
     """Stands in for _ctx and fails on any attribute access"""
     def __getattr__(self, attr):
         raise AssertionError('rendering read _ctx.%s' % attr)
@@ -136,7 +136,7 @@ class FrameTests(PlotDeviceTestCase):
         frame = _ctx.canvas.commit()
         expected = _png(frame)
         p.lineto(90, 90)
-        p.rotate(30)
+        p.rotate(-30)
         p.fill.alpha = .2
         p.alpha = .5
         t.append(' and edited')
@@ -148,7 +148,7 @@ class FrameTests(PlotDeviceTestCase):
         size(60, 60)
         img = image('tests/_in/macpaint-tile.png', 10, 10, width=40)
         img.alpha = .3
-        img.rotate(30)
+        img.rotate(-30)
         frame = _ctx.canvas.commit()
         self.assertIsNot(frame.grobs[0], img)
         clear()
@@ -160,11 +160,21 @@ class FrameTests(PlotDeviceTestCase):
         size(60, 60)
         img = image('tests/_in/macpaint-tile.png', 10, 10, plot=False)
         img.alpha = .3
-        rotate(30)
+        rotate(-30)
         alpha(.8)
         plotted = plot(img)
         self.assertEqual(plotted.alpha, .3)
         self.assertEqual(tuple(plotted.transform.matrix), tuple(img.transform.matrix))
+
+        # a lone width or height scales proportionally, as with a path
+        img.height = 20
+        self.assertIsNone(plot(img, 10, 10, 30, None).height)
+        self.assertIsNone(plot(img, 10, 10, 30).height)
+        self.assertIsNone(plot(img, height=50).width)
+        self.assertIsNone(image(img, 10, 10, 30, plot=False).height)
+        self.assertEqual(tuple(plot(img, 10, 10, 30, 40).frame.size), (30, 40))
+        with self.assertRaises(DeviceError):
+            plot(img, width='condensed')
 
     def test_copies_cover_their_state(self):
         # copy() lists Bezier and Image attrs by hand
@@ -264,7 +274,7 @@ class FrameTests(PlotDeviceTestCase):
         clear(all)
         size(400, 300)
         for i in range(12):
-            with rotate(i * 7):
+            with rotate(-i * 7):
                 plot(snapshot, 20 + (i % 4) * 90, 20 + (i // 4) * 90, width=40 + i * 3)
         pdf = bytes(_ctx.canvas.commit()._getImageData('pdf'))
         self.assertEqual(len(re.findall(rb'/Subtype\s*/Form', pdf)), 1)
@@ -305,7 +315,7 @@ class FrameTests(PlotDeviceTestCase):
         background('white')
         plot(snapshot, 10, 10, width=150)
         plot(snapshot, 10, 100, width=50)
-        with transform(CENTER), rotate(30):
+        with transform(CENTER), rotate(-30):
             plot(snapshot, 120, 70, width=60)
         frame = _ctx.canvas.commit()
         bitmap = _pixels(frame._render_to_cgimage(1.0, 2.0))
@@ -457,7 +467,7 @@ class RendererTests(PlotDeviceTestCase):
                 for x in range(0, 400, 20):
                     rect(x, 0, 10, 300, fill='green')
         rect(170, 200, 20, 20, fill='blue', shadow=Shadow('black', blur=4, offset=(25, 0)))
-        with transform(CENTER), rotate(60):
+        with transform(CENTER), rotate(-60):
             text('rotated text', 120, 280, font='Avenir', size=30)
         oval(20, 250, 30, 30, fill=(0, 0, 0, .8), blend='destinationin')
         rect(20, 150, 30, 30, fill='orange')
@@ -507,7 +517,7 @@ class RendererTests(PlotDeviceTestCase):
         background('white')
         text('Zapfino', 40, 120, font='Zapfino', size=40, fill='purple', alpha=.6)
         text('ƒjord', 300, 120, font='Avenir', size=48, italic=True, shadow=Shadow('black', blur=5, offset=8))
-        with transform(CENTER), rotate(30), shadow('red', blur=8, offset=(10, -5)):
+        with transform(CENTER), rotate(-30), shadow('red', blur=8, offset=(10, -5)):
             rect(100, 250, 120, 60, fill='orange')
             image('tests/_in/plaid.png', 250, 240, width=80)
         with alpha(.5), blend('multiply'):
@@ -586,7 +596,7 @@ class RendererTests(PlotDeviceTestCase):
         with clip(rect(40, 170, 150, 110, plot=False)):
             oval(60, 180, 100, 80, fill='plum', shadow=Shadow('black', blur=50, offset=30))
         text('Shadowed', 220, 285, font='Avenir', size=30, shadow=Shadow('purple', blur=40, offset=(10, -15)))
-        with transform(CENTER), rotate(25):
+        with transform(CENTER), rotate(-25):
             image('tests/_in/plaid.png', 300, 200, width=60, shadow=Shadow('black', blur=35, offset=12))
         frame = _ctx.canvas.commit()
 
@@ -645,6 +655,36 @@ class CanvasTests(PlotDeviceTestCase):
                 rect(10, 10, 20, 20)
             self.assertTrue(os.path.exists(os.path.join(tmp, 'block.png')))
 
+    def test_export_blocks_restore_the_canvas(self):
+        # a with-block starts from the outer state and puts it all back on exit
+        import os, tempfile
+        size(300, 200)
+        background('red')
+        fill('blue')
+        outer = rect(0, 0, 10, 10), rect(20, 0, 10, 10)
+        def scribble():
+            self.assertEqual((canvas.width, canvas.height, canvas.unit, len(canvas)), (300, 200, px, 0))
+            size(4, 3, inch)
+            background('green')
+            fill('yellow')
+            plot(False)
+            plot(oval(0, 0, 1, 1))
+        def restored(how):
+            self.assertEqual((canvas.width, canvas.height, canvas.unit), (300, 200, px), how)
+            self.assertEqual(canvas.background, Color('red'), how)
+            self.assertEqual(fill(), Color('blue'), how)
+            self.assertEqual(tuple(canvas), outer, how)
+            self.assertTrue(_ctx._autoplot, how)
+        with tempfile.TemporaryDirectory() as tmp:
+            with export(os.path.join(tmp, 'block.png')):
+                scribble()
+            restored('block')
+            with export(os.path.join(tmp, 'seq.png')) as seq:
+                for i in range(2):
+                    with seq.frame:
+                        scribble()
+            restored('frame')
+
     def test_pdf_exports_are_documents_unless_numbered(self):
         # pages go in one pdf unless the name is numbered
         import os, tempfile
@@ -687,6 +727,52 @@ class CanvasTests(PlotDeviceTestCase):
             with export(os.path.join(tmp, 'seq-page-{2}.pdf')) as pdf:
                 with pdf.page:
                     pass
+
+    def test_exports_take_their_zoom_from_density_suffixes(self):
+        # an '@2x' at the end of the name sets the zoom unless one is given (or it's a pdf or eps)
+        import os, tempfile, objc
+        from Foundation import NSURL
+        from AppKit import NSBitmapImageRep
+        from Quartz import CGPDFDocumentCreateWithURL, CGPDFDocumentGetPage, CGPDFPageGetBoxRect, kCGPDFMediaBox
+        tmp = tempfile.mkdtemp()
+        path = lambda name: os.path.join(tmp, name)
+        def pixels(name):
+            rep = NSBitmapImageRep.imageRepWithContentsOfFile_(path(name))
+            return rep.pixelsWide(), rep.pixelsHigh()
+        def movie(name):
+            asset = objc.lookUpClass('AVURLAsset').URLAssetWithURL_options_(NSURL.fileURLWithPath_(path(name)), None)
+            w, h = asset.tracksWithMediaType_('vide')[0].naturalSize()
+            return int(w), int(h)
+        def frames(name, n=2, **opts):
+            with export(path(name), **opts) as seq:
+                for i in range(n):
+                    with seq.frame:
+                        rect(i, i, 10, 10)
+        size(50, 40)
+        rect(10, 10, 20, 20)
+
+        export(path('a@2x.png'))
+        export(path('b@2x.png'), zoom=1)
+        canvas.save(path('c@3X.jpg'))
+        export(path('d@2x-{2}.png')) # numbered after the suffix
+        self.assertEqual(pixels('a@2x.png'), (100, 80))
+        self.assertEqual(pixels('b@2x.png'), (50, 40))
+        self.assertEqual(pixels('c@3X.jpg'), (150, 120))
+        self.assertEqual(pixels('d@2x-00.png'), (50, 40))
+
+        export(path('e@2x.pdf'))
+        page = CGPDFDocumentGetPage(CGPDFDocumentCreateWithURL(NSURL.fileURLWithPath_(path('e@2x.pdf'))), 1)
+        self.assertEqual(tuple(CGPDFPageGetBoxRect(page, kCGPDFMediaBox).size), (50, 40))
+
+        # sequences number their files before the suffix
+        frames('seq@2x.png')
+        self.assertEqual(sorted(n for n in os.listdir(tmp) if n.startswith('seq')), ['seq-0001@2x.png', 'seq-0002@2x.png'])
+        self.assertEqual(pixels('seq-0002@2x.png'), (100, 80))
+
+        frames('m@2x.mov', fps=30)
+        frames('n@2x.mov', fps=30, zoom=1)
+        self.assertEqual(movie('m@2x.mov'), (100, 80))
+        self.assertEqual(movie('n@2x.mov'), (50, 40))
 
     def test_text_does_not_leak_colors(self):
         # TextKit caches attr dicts forever, so a
@@ -738,11 +824,54 @@ class CanvasTests(PlotDeviceTestCase):
         ys = [it['y'] if isinstance(it, dict) else it.y for it in sorted_items]
         self.assertEqual(ys, [20, 50, 80])
 
+    def test_permutations_accept_collections(self):
+        scores = dict(carol=88, alice=95, bob=60)
+        self.assertEqual(ordered(scores.keys()), ['alice', 'bob', 'carol'])
+        self.assertEqual(ordered(scores.values()), [60, 88, 95])
+        self.assertEqual(ordered({3, 1, 2}), [1, 2, 3])
+        self.assertEqual(order(scores.values()), [2, 0, 1])
+        self.assertEqual(sorted(shuffled(scores.keys())), ['alice', 'bob', 'carol'])
+        self.assertEqual(sorted(shuffled({3, 1, 2})), [1, 2, 3])
+        for _ in range(20):
+            self.assertIn(choice(scores), scores)
+            self.assertIn(choice(scores.keys()), scores)
+            self.assertIn(choice(scores.values()), [88, 95, 60])
+            self.assertIn(choice(scores.items()), list(scores.items()))
+            self.assertIn(choice({3, 1, 2}), [1, 2, 3])
+            self.assertIn(choice({0: 'zero', 7: 'seven'}), [0, 7])
+
+    def test_permutations_reject_iterators(self):
+        for permute in (choice, ordered, shuffled, order):
+            with self.assertRaises(DeviceError):
+                permute(n for n in range(3))
+
+    def test_choice_from_sequence_matches_stdlib(self):
+        import random as stdlib
+        for seq in (list(range(50)), tuple('plotdevice'), 'plotdevice', range(50)):
+            stdlib.seed(67)
+            expected = [stdlib.choice(seq) for _ in range(10)]
+            stdlib.seed(67)
+            self.assertEqual([choice(seq) for _ in range(10)], expected)
+
+    def test_odict_and_ddict_repr(self):
+        self.assertEqual(repr(odict([('foo', 12), ('bar', 14)])), "odict{\n  'foo': 12\n  'bar': 14\n}")
+        self.assertEqual(repr(odict()), 'odict{}')
+        counts = ddict(int)
+        counts['a'] += 1
+        self.assertEqual(repr(counts), "ddict{\n  'a': 1\n}")
+
     def test_dimension_range(self):
         # reproduces https://github.com/plotdevice/plotdevice/issues/67
         size(300, 200)
         self.assertEqual(list(range(0, WIDTH)), list(range(0, 300)))
         self.assertEqual(list(range(0, HEIGHT)), list(range(0, 200)))
+
+        # a single dimension makes the canvas square
+        for args, kwargs in [((250,), {}), ((), dict(width=250)), ((), dict(height=250))]:
+            size(*args, **kwargs)
+            self.assertEqual((WIDTH, HEIGHT), (250, 250))
+        size(unit=px) # but no dimensions leaves the size alone
+        self.assertEqual((WIDTH, HEIGHT), (250, 250))
 
     def test_magicnumber_protocol(self):
         # exercise the dunder methods on MagicNumber that make it behave like a real float

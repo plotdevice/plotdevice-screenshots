@@ -16,7 +16,7 @@ def rand_txt():
 font("arial", "black")
 
 # Define some colors.
-colormode(HSV)
+color(mode=HSV)
 white = color(1,1,1,0.8)
 black = color(0,0,0,0.8)
 red = color(random(),0,0.2,0.8)
@@ -38,7 +38,7 @@ for i in range(100):
         fill(choice((white,black,red)))
 
         # Rotate in increments of 45 degrees.
-        rotate(random(5)*45)
+        rotate(-random(5)*45)
 
         # draw some randomly-selected characters
         someText = rand_txt()

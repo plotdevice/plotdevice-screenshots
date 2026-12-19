@@ -13,8 +13,10 @@ from plotdevice.gui import bundle_path, set_timeout
 def get_default(label):
     if not re.match(r'^(NS|Web)', label):
         label = 'plotdevice:%s'%label
-    pref = NSUserDefaults.standardUserDefaults().objectForKey_(label)
-    return pref
+    defaults = NSUserDefaults.standardUserDefaults()
+    if isinstance(defaultDefaults().get(label), bool):
+        return defaults.boolForKey_(label) # read "no" as false, the way main.m does
+    return defaults.objectForKey_(label)
 
 def set_default(label, value):
     if not re.match(r'^(NS|Web)', label):
@@ -33,6 +35,7 @@ def defaultDefaults():
     }
 NSUserDefaults.standardUserDefaults().registerDefaults_(defaultDefaults())
 THEMES = None # to be filled in as needed
+BINDINGS = ['mac', 'sublime', 'vscode', 'emacs', 'vim'] # in the order of the menu's tags
 
 def dev_extras():
     """Should the editor's web inspector be enabled?
@@ -62,19 +65,23 @@ def editor_info(name=None):
         global THEMES
         if THEMES is None:
             THEMES = json.load(open(bundle_path(rsrc='ui/themes.json')))
-        info = dict(family=get_default('font-name'), px=get_default('font-size'))
+        info = dict(family=get_default('font-name'), px=get_default('font-size'), bindings=get_default('bindings'))
+        if info['bindings'] not in BINDINGS:
+            info['bindings'] = defaultDefaults()['plotdevice:bindings']
         theme = get_default('theme')
         if theme not in THEMES:
             theme = defaultDefaults()['plotdevice:theme']
         info.update(THEMES[theme])
         info['colors'] = {k:_hex_to_nscolor(v) for k,v in info['colors'].items()}
+        valid_size = isinstance(info['px'], (int, float)) and info['px'] > 0
+        if not valid_size:
+            info['px'] = defaultDefaults()['plotdevice:font-size']
         fm = NSFontManager.sharedFontManager()
-        info['font'] = fm.fontWithFamily_traits_weight_size_(
-            info['family'],
-            NSFixedPitchFontMask|NSUnboldFontMask|NSUnitalicFontMask,
-            6,
-            info['px']
-        )
+        monospaced = NSFixedPitchFontMask|NSUnboldFontMask|NSUnitalicFontMask
+        info['font'] = fm.fontWithFamily_traits_weight_size_(info['family'], monospaced, 6, info['px'])
+        if info['font'] is None: # just in case the active font was uninstalled
+            info['font'] = fm.fontWithFamily_traits_weight_size_(defaultDefaults()['plotdevice:font-name'], monospaced, 6, info['px'])
+        info['family'] = info['font'].familyName()
         _editor_info.clear()
         _editor_info.update(info)
     if name:
@@ -197,12 +204,10 @@ class PlotDevicePreferencesController(NSWindowController):
         self.checkFonts()
 
     def checkUpdater(self):
-        sparkle_path = bundle_path(fmwk='Sparkle')
-        if os.path.exists(sparkle_path):
-            # if this is a sparkle build, hook the ui elements up to the sharedUpdater
-            objc.loadBundle('Sparkle', globals(), bundle_path=sparkle_path)
-            sparkle = objc.lookUpClass('SUUpdater').sharedUpdater()
-            self.updateDaily.bind_toObject_withKeyPath_options_('value', sparkle, "automaticallyChecksForUpdates", None)
+        sparkle = NSApp().delegate().sparkle
+        if sparkle:
+            # if this is a sparkle build, hook the ui elements up to the app's updater
+            self.updateDaily.bind_toObject_withKeyPath_options_('value', sparkle, "updater.automaticallyChecksForUpdates", None)
             self.updateNow.setTarget_(sparkle)
             self.updateNow.setAction_("checkForUpdates:")
         else:
@@ -214,14 +219,13 @@ class PlotDevicePreferencesController(NSWindowController):
             self.window().setFrame_display_(frame, True)
 
     def checkBindings(self):
-        style = get_default('bindings')
-        tag = ['mac','sublime','vscode','emacs','vim']
-        self.bindingsMenu.selectItemWithTag_(tag.index(style))
+        self.bindingsMenu.selectItemWithTag_(BINDINGS.index(editor_info('bindings')))
 
     @IBAction
     def bindingsChanged_(self, sender):
-        style = ['mac','sublime','vscode','emacs','vim'][sender.selectedItem().tag()]
+        style = BINDINGS[sender.selectedItem().tag()]
         set_default('bindings', style)
+        _editor_info.clear()
         self._notify('BindingsChanged')
 
     def checkAutosave(self):
@@ -307,17 +311,15 @@ class PlotDevicePreferencesController(NSWindowController):
         validmono = [fn for fn in validmono if 'emoji' not in fn.lower()]
         fonts = {NSFont.fontWithName_size_(fn, 12).familyName() for fn in validmono}
 
-        fontname = get_default('font-name')
+        fontname = editor_info('family')
+        fonts.add(fontname) # for some reason macOS filters out Courier (and other valid choices?)
         self.fontMenu.removeAllItems()
         self.fontMenu.addItemsWithTitles_(sorted(fonts))
-        if fontname not in fonts:
-            fontname = fonts[0] # just in case the active font was uninstalled
-            set_default('font-name', fontname)
         self.fontMenu.selectItemWithTitle_(fontname)
         for item in self.fontMenu.itemArray():
             item.setRepresentedObject_(item.title())
 
-        fontsize = get_default('font-size')
+        fontsize = editor_info('px')
         sizes =  [9, 10, 11, 12, 13, 14, 15, 16, 18, 21, 24, 36, 48, 60, 72]
         self.fontSizeMenu.removeAllItems()
         self.fontSizeMenu.addItemsWithTitles_(['%i pt'%s for s in sizes])
@@ -376,7 +378,7 @@ class PlotDevicePreferencesController(NSWindowController):
         found, _, action = self._tool
 
         if action == 'reveal':
-            os.system(b'open --reveal "%s"' % found.encode('utf-8'))
+            os.system('open --reveal "%s"' % found)
         elif action in ('install', 'repair'):
             locs = [loc.replace(os.environ['HOME'], '~') for loc in possibleToolLocations()]
             self.toolInstallMenu.removeAllItems()

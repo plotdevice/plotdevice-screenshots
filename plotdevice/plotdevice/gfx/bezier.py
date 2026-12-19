@@ -7,7 +7,7 @@ from plotdevice import DeviceError
 from .. import gfx
 from .atoms import PenMixin, TransformMixin, ColorMixin, EffectsMixin, Grob
 from .colors import Color, Gradient, Pattern
-from .geometry import CENTER, DEGREES, IDENTITY, Transform, Region, Point, _pivot, _hull
+from .geometry import CENTER, DEGREES, IDENTITY, Transform, Region, Point, _pivot, _hull, _finite
 from ..util import trim_zeroes, _copy_attr, _flatten, numlike
 from ..lib import pathmatics
 from ..lib._native import PDPath
@@ -43,12 +43,13 @@ FORTYFIVE = "fortyfive"
 
 class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
     """A Bezier provides a wrapper around a CGPath."""
-    stateAttrs = ('_pdpath', '_fulcrum')
+    stateAttrs = ('_pdpath', '_fulcrum', '_anchor')
     opts = ('close', 'smooth')
 
-    def __init__(self, path=None, **kwargs):
-        super(Bezier, self).__init__(**kwargs)
-        self._fulcrum = None # centerpoint (set only for center-based primitives)
+    def __init__(self, path=None, *, x=None, y=None, width=None, height=None, **kwargs):
+        super().__init__(**kwargs)
+        self._fulcrum = None # centerpoint (set by center-based primitives, unless it already been initialized)
+        self._anchor = None # what x & y refer to, defaulting to the bounds' origin
 
         # path arg might contain a list of point tuples, a bezier to copy, or a raw
         # nsbezier reference to use as the backing store. otherwise start with a
@@ -61,10 +62,11 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
                 self.extend(path)
             else:
                 p = pathmatics.findpath(path, 1.0 if kwargs.get('smooth') else 0.0)
-                self._pdpath = p._pdpath
+                self._pdpath, self._anchor = p._pdpath, p._anchor
         elif isinstance(path, Bezier):
             self._pdpath = PDPath(path._pdpath)
             self._fulcrum = _copy_attr(path._fulcrum)
+            self._anchor = _copy_attr(path._anchor)
         elif isinstance(path, NSBezierPath):
             self._pdpath = PDPath(path)
         elif isinstance(path, PDPath):
@@ -75,6 +77,13 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
 
         # decide what needs to be done at the end of the `with` context
         self._needs_closure = kwargs.get('close', False)
+
+        # move & resize the path before setting its center
+        self._place(dict(x=x, y=y, width=width, height=height))
+
+        # set a custom origin for CENTER-mode transforms
+        if kwargs.get('center') is not None:
+            self.center = kwargs['center']
 
     def __enter__(self):
         self._rollback = {attr:getattr(_ctx,attr) for attr in ['_path','_transform','_transformmode']}
@@ -88,30 +97,48 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
             setattr(_ctx, attr, val)
 
     def copy(self):
+        return self._clone(PDPath(self._pdpath))
+
+    def _clone(self, pdpath):
         # pull all state from the original object (rather than inheriting from _ctx)
         clone = Bezier.__new__(Bezier)
-        clone._pdpath = PDPath(self._pdpath)
+        clone._pdpath = pdpath
         clone._transform = self._transform.copy()
         clone._effects = self._effects.copy()
         clone._fillcolor = _copy_attr(self._fillcolor)
         clone._strokecolor = _copy_attr(self._strokecolor)
         clone._grid, clone._penstyle = self._grid, self._penstyle
         clone._fulcrum, clone._transformmode = self._fulcrum, self._transformmode
+        clone._anchor = self._anchor
         clone._needs_closure = False
         return clone
+
+    def _derive(self, pdpath):
+        # this path with a new outline
+        derived = self._clone(pdpath)
+        derived._anchor, derived._fulcrum = self.anchor, self.center # copied so they're not repositioned to the new outline's bounds
+        return derived
 
     ### Path methods ###
 
     def moveto(self, x, y):
+        if not len(self._pdpath):
+            self._anchor = Point(x, y) # a path's first explicit point
         self._pdpath.moveto(x, y)
 
     def lineto(self, x, y):
+        if not len(self._pdpath):
+            self._anchor = Point(0, 0) # the implicit origin
         self._pdpath.lineto(x, y) # with an implicit 0,0 origin if the path doesn't have a prior moveto
 
     def curveto(self, x1, y1, x2, y2, x3, y3):
+        if not len(self._pdpath):
+            self._anchor = Point(0, 0) # the implicit origin
         self._pdpath.curveto(x1, y1, x2, y2, x3, y3)
 
     def arcto(self, x1, y1, x2=None, y2=None, radius=None, ccw=False):
+        if not len(self._pdpath):
+            self._anchor = Point(0, 0) # the implicit origin
         if x2 is not None and y2 is not None:
             # arc toward the x1,y1 control point then turn toward the x2,y2 dest point. round off the
             # triangle created between the current point, the control point, and the dest point with
@@ -137,7 +164,7 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
             dh = dw*(-1.0 if ccw else 1.0)
             t = Transform()
             t.translate(sx, sy)
-            t.rotate(-theta)
+            t._nsAffineTransform.rotateByDegrees_(theta) # always in degrees, regardless of geometry() setting
             t.scale(dw, dh)
             self.extend(Curve(cmd, pts) for cmd, pts in p.transformed(tuple(t.matrix)).elements()[1:]) # omit the initial moveto in the semicircle
 
@@ -152,6 +179,8 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
     ### Basic shapes (origin + size) ###
 
     def rect(self, x, y, width, height, radius=None):
+        if not len(self._pdpath):
+            self._anchor = Point(x, y)
         if radius is None:
             self._pdpath.rect(x, y, width, height)
         else:
@@ -163,6 +192,9 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
             self._pdpath.rect(x, y, width, height, *radius)
 
     def oval(self, x, y, width, height, rng=None, ccw=False, close=False):
+        starts = not len(self._pdpath)
+        if starts:
+            self._anchor = Point(x, y)
         # range = None:      draw a full ellipse
         # range = 180:       draws a semicircle
         # range = (90, 180): draws a quadrant in the lower left
@@ -187,10 +219,13 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
             if close:
                 # optionally close the path with a chord
                 self._pdpath.closepath()
-            self._fulcrum = Point(x+width/2, y+width/2)
+            if starts:
+                self._fulcrum = self._fulcrum or Point(x+width/2, y+height/2)
     ellipse = oval
 
     def line(self, x1, y1, x2, y2, ccw=None):
+        if not len(self._pdpath):
+            self._anchor = Point(x1, y1)
         if ccw in (True, False):
             self.moveto(x1,y1)
             self.arcto(x2,y2, ccw=ccw)
@@ -201,6 +236,7 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
     ### Radial shapes (center + radius) ###
 
     def poly(self, x, y, radius, sides=4, points=None):
+        starts = not len(self._pdpath)
         # if `points` is defined, draw a regularized star, otherwise draw
         # a regular polygon with the given number of `sides`.
         if points and points>4:
@@ -230,9 +266,11 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
         for pt in points[1:]:
             self._pdpath.lineto(*pt)
         self._pdpath.closepath()
-        self._fulcrum = Point(x,y)
+        if starts:
+            self._anchor, self._fulcrum = Point(x,y), self._fulcrum or Point(x,y)
 
     def arc(self, x, y, r, rng=None, ccw=False, close=False):
+        starts = not len(self._pdpath)
         if not rng:
             self.oval(x-r, y-r, 2*r, 2*r)
         else:
@@ -251,9 +289,11 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
             # optionally close the path pac-man-style
             self._pdpath.lineto(x, y)
             self._pdpath.closepath()
-        self._fulcrum = Point(x,y)
+        if starts:
+            self._anchor, self._fulcrum = Point(x,y), self._fulcrum or Point(x,y)
 
     def star(self, x, y, points=20, outer=100, inner=None):
+        starts = not len(self._pdpath)
         # if inner radius is unspecified, default to half-size
         if inner is None:
             inner = outer * 0.5
@@ -264,9 +304,11 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
           radius = inner if i % 2 else outer
           self._pdpath.lineto(x+radius*sin(angle), y+radius*cos(angle))
         self.closepath()
-        self._fulcrum = Point(x,y)
+        if starts:
+            self._anchor, self._fulcrum = Point(x,y), self._fulcrum or Point(x,y)
 
     def arrow(self, x, y, width=100, type=NORMAL):
+        starts = not len(self._pdpath)
         if type not in (NORMAL, FORTYFIVE):
             badtype = "available types for arrow() are NORMAL and FORTYFIVE"
             raise DeviceError(badtype)
@@ -296,7 +338,8 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
             self.lineto(x-width, y+width*head)
             self.lineto(x-width*(1-head), y)
             self.lineto(x, y)
-        self._fulcrum = Point(x,y)
+        if starts:
+            self._anchor, self._fulcrum = Point(x,y), self._fulcrum or Point(x,y)
 
     ### List methods ###
 
@@ -317,6 +360,7 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
         return len(self._pdpath)
 
     def extend(self, pathElements):
+        starts = not len(self._pdpath)
         for el in pathElements:
             if isinstance(el, (list, tuple)):
                 x, y = el
@@ -330,6 +374,8 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
             else:
                 wrongtype = "Don't know how to handle %s" % el
                 raise DeviceError(wrongtype)
+        if starts and isinstance(pathElements, Bezier):
+            self._anchor, self._fulcrum = pathElements._anchor, self._fulcrum or pathElements._fulcrum # inherit position/transform origins
 
     def append(self, el):
         if el.cmd == MOVETO:
@@ -341,11 +387,10 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
             self.curveto(c1.x, c1.y, c2.x, c2.y, el.x, el.y)
         elif el.cmd == CLOSE:
             self.closepath()
-        self._fulcrum = None
 
     @property
     def contours(self):
-        return pathmatics.contours(self)
+        return [self._derive(contour._pdpath) for contour in pathmatics.contours(self)]
 
     ### Drawing methods ###
 
@@ -354,13 +399,16 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
         box = self._pdpath.bounds()
         return Region() if box is None else Region(*box) # an empty path has no bounds
 
-    @property
-    def center(self):
+    def _get_center(self):
+        """The point the path turns around in CENTER-mode transforms (set it to None for the middle of its bounds)"""
         if self._fulcrum:
             return Point(self._fulcrum)
         else:
             (x, y), (w, h) = self.bounds
             return Point(x+w/2, y+h/2)
+    def _set_center(self, pt):
+        self._fulcrum = None if pt is None else _finite(pt)
+    center = property(_get_center, _set_center)
 
     def contains(self, x, y):
         return self._pdpath.contains(x, y)
@@ -418,7 +466,7 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
                     ink = kCGPathFill
                     CGContextSetFillColorWithColor(target, self._fillcolor.cgColor)
                 gradient_stroke = isinstance(self._strokecolor, Gradient)
-                pattern_stroke = isinstance(self._strokecolor, Pattern) and gfx._state.is_rgba # pdfs keep it a stroke
+                pattern_stroke = isinstance(self._strokecolor, Pattern) and gfx._state.is_bitmap # pdfs keep it a stroke
                 if (self._strokecolor):
                     if not gradient_stroke and not pattern_stroke:
                         ink = kCGPathStroke if ink is None else kCGPathFillStroke
@@ -476,7 +524,15 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
                    keep the aspect ratio.
         """
 
+
         (px, py), (pw, ph) = self.bounds
+
+        # don't try scaling along axes where the path has no extent
+        if pw == 0:
+            width = None
+        if ph == 0:
+            height = None
+
         t = Transform()
         if x is not None and y is None:
             t.translate(x, py)
@@ -492,26 +548,59 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
             t.scale(height / ph)
         elif width is not None and height is not None:
             if stretch:
-                t.scale(width /pw, height / ph)
+                t.scale(width / pw, height / ph)
             else:
-                t.scale(min(width /pw, height / ph))
+                t.scale(min(width / pw, height / ph))
         t.translate(-px, -py)
         self._pdpath = t.apply(self)._pdpath
         self._fulcrum = t.apply(self._fulcrum) if self._fulcrum else None
+        self._anchor = t.apply(self._anchor) if self._anchor else None
+
+    def _place(self, frame):
+        # put the anchor at x,y and scale around it, stretching if both dimensions are given
+        x, y, width, height = [frame.get(k) for k in ('x', 'y', 'width', 'height')]
+        if x is None and y is None and width is None and height is None:
+            return
+        for dim in (width, height):
+            if dim is not None and not numlike(dim):
+                invalid = "Expected a number for the path's width & height (not %r)" % (dim,)
+                raise DeviceError(invalid)
+
+        # don't try scaling along axes where the path has no extent
+        at, (pw, ph) = self.anchor, self.bounds.size
+        sx = width / pw if width is not None and pw else None
+        sy = height / ph if height is not None and ph else None
+        if sx is None:
+            sx = 1 if sy is None else sy
+        if sy is None:
+            sy = sx
+
+        t = Transform()
+        t.translate(at.x if x is None else x, at.y if y is None else y)
+        t.scale(sx, sy)
+        t.translate(-at.x, -at.y)
+        self._pdpath = t.apply(self)._pdpath
+        self._fulcrum = t.apply(self._fulcrum) if self._fulcrum else None
+        self._anchor = t.apply(self._anchor) if self._anchor else None
+
+    def _get_anchor(self):
+        """The point the path's x & y refer to"""
+        return Point(self._anchor or self.bounds.origin)
+    def _set_anchor(self, pt):
+        self._anchor = _finite(pt)
+    anchor = property(_get_anchor, _set_anchor)
 
     def _get_x(self):
-        return (self._fulcrum or self.bounds.origin).x
+        return self.anchor.x
     def _set_x(self, new_x):
-        if self._fulcrum:
-            new_x -= self._fulcrum.x - self.bounds.origin.x
+        new_x -= self.anchor.x - self.bounds.origin.x
         self.fit(x=new_x)
     x = property(_get_x, _set_x)
 
     def _get_y(self):
-        return (self._fulcrum or self.bounds.origin).y
+        return self.anchor.y
     def _set_y(self, new_y):
-        if self._fulcrum:
-            new_y -= self._fulcrum.y - self.bounds.origin.y
+        new_y -= self.anchor.y - self.bounds.origin.y
         self.fit(y=new_y)
     y = property(_get_y, _set_y)
 
@@ -535,70 +624,89 @@ class Bezier(EffectsMixin, TransformMixin, ColorMixin, PenMixin, Grob):
 
     ### Clipping operations ###
 
+    def _local(self, other):
+        # the other path's geometry in this one's untransformed space
+        if (other._screen_matrix, other._grid.dpx) == (self._screen_matrix, self._grid.dpx):
+            return other._pdpath
+        t = Transform(other._grid.to_px)
+        t.append(other._screen_transform)
+        t.append(self._screen_transform.inverse)
+        t.append(self._grid.from_px)
+        return t.apply(other._pdpath)
+
+    def _flatness(self, flatness=0.1):
+        # a curve-flattening tolerance in px, converted to this path's own units
+        a, b, c, d, _, _ = self._transform.matrix
+        scale = abs(a * d - b * c) ** 0.5 or 1.0
+        return min(max(flatness, 0.01), 5.0) / (self._grid.dpx * scale)
+
     def intersects(self, other):
-        return pathmatics.intersects(self._pdpath, other._pdpath)
+        return pathmatics.intersects(self._pdpath, self._local(other), self._flatness())
 
     def union(self, other, flatness=0.1):
-        return Bezier(pathmatics.union(self._pdpath, other._pdpath, flatness))
+        return self._derive(pathmatics.union(self._pdpath, self._local(other), self._flatness(flatness)))
 
     def intersect(self, other, flatness=0.1):
-        return Bezier(pathmatics.intersect(self._pdpath, other._pdpath, flatness))
+        return self._derive(pathmatics.intersect(self._pdpath, self._local(other), self._flatness(flatness)))
 
     def difference(self, other, flatness=0.1):
-        return Bezier(pathmatics.difference(self._pdpath, other._pdpath, flatness))
+        return self._derive(pathmatics.difference(self._pdpath, self._local(other), self._flatness(flatness)))
 
     def xor(self, other, flatness=0.1):
-        return Bezier(pathmatics.xor(self._pdpath, other._pdpath, flatness))
+        return self._derive(pathmatics.xor(self._pdpath, self._local(other), self._flatness(flatness)))
 
     def trace(self, nib=None, join=None, cap=None):
         """Returns a new Bezier representing this path's outline as though it
         were stroked with the given weight and line style -- converting what
         would be painted as a stroke into ordinary fillable geometry.
 
-        Any of nib/join/cap that are omitted default to the canvas's current
-        pen settings (see pen()).
+        Any of nib/join/cap that are omitted default to this path's own pen
+        settings (see pen()). The new path is filled with this one's stroke
+        color and has no stroke.
         """
         if nib is None:
-            nib = _ctx._penstyle.nib
+            nib = self._penstyle.nib
         if join is None:
-            join = _ctx._penstyle.join
+            join = self._penstyle.join
         if cap is None:
-            cap = _ctx._penstyle.cap
+            cap = self._penstyle.cap
         if join not in _JOINSTYLE:
             badstyle = 'Line join style should be MITER, ROUND or BEVEL.'
             raise DeviceError(badstyle)
         if cap not in _CAPSTYLE:
             badstyle = 'Line cap style should be BUTT, ROUND or SQUARE.'
             raise DeviceError(badstyle)
-        return Bezier(pathmatics.stroke_to_fill(self._pdpath, nib, _CAPSTYLE[cap], _JOINSTYLE[join]))
+        traced = self._derive(pathmatics.stroke_to_fill(self._pdpath, nib, _CAPSTYLE[cap], _JOINSTYLE[join]))
+        traced._fillcolor, traced._strokecolor = self._strokecolor, None # filled with what the stroke would paint
+        return traced
 
     def inset(self, delta, join=None, miter=10.0):
         """Returns a new Bezier with this path's boundary shrunk (delta > 0)
         or grown (delta < 0) by delta canvas units.
 
-        join (omitted defaults to the canvas's current pen() join) controls
+        join (defaulting to this path's setting if omitted) controls
         the corner style where the inset boundary bends: MITER, ROUND, or
         BEVEL.
         """
         if join is None:
-            join = _ctx._penstyle.join
+            join = self._penstyle.join
         if join not in _JOINSTYLE:
             badstyle = 'Line join style should be MITER, ROUND or BEVEL.'
             raise DeviceError(badstyle)
-        return Bezier(pathmatics.offset(self._pdpath, -delta, _JOINSTYLE[join], miter))
+        return self._derive(pathmatics.offset(self._pdpath, -delta, _JOINSTYLE[join], miter, self._flatness()))
 
     def simplify(self, epsilon=1.0):
         """Returns a new Bezier with redundant points removed -- every
         remaining point stays within epsilon canvas units of the original
         boundary."""
-        return Bezier(pathmatics.simplify(self._pdpath, epsilon))
+        return self._derive(pathmatics.simplify(self._pdpath, epsilon, self._flatness()))
 
     @property
     def area(self):
         """The total filled area enclosed by this path, in canvas units squared."""
-        return pathmatics.area(self._pdpath)
+        return pathmatics.area(self._pdpath, self._flatness())
 
-class Curve(object):
+class Curve:
 
     def __init__(self, cmd=None, pts=None):
         self.cmd = cmd
@@ -640,13 +748,21 @@ class Curve(object):
             return "Curve(CLOSE)"
 
     def __eq__(self, other):
-        if other is None: return False
+        if not isinstance(other, Curve): return NotImplemented
         if self.cmd != other.cmd: return False
         return self.x == other.x and self.y == other.y \
             and self.ctrl1 == other.ctrl1 and self.ctrl2 == other.ctrl2
 
-    def __ne__(self, other):
-        return not self.__eq__(other)
+    def __hash__(self):
+        return hash((self.cmd, self.x, self.y, *self.ctrl1, *self.ctrl2))
+
+    def __iter__(self):
+        # yield the endpoint coords so the curve can double as a Point
+        if self.cmd == CLOSE:
+            pointless = "A CLOSE Curve has no endpoint to use as a Point"
+            raise DeviceError(pointless)
+        yield self.x
+        yield self.y
 
     def angle(self, x=0, y=0):
         return Point(self.x, self.y).angle(x, y)

@@ -169,7 +169,7 @@ except ImportError:
 
 # Bezier - last updated for PlotDevice 1.8.3
 # Author: Tom De Smedt <tomdesmedt@trapdoor.be>
-# Manual: http://nodebox.net/code/index.php/Bezier
+# Manual: https://nodebox.net/code/Bezier
 # Copyright (c) 2007 by Tom De Smedt.
 # Refer to the "Use" section on http://nodebox.net/code
 # Thanks to Dr. Florimond De Smedt at the Free University of Brussels for the math routines.
@@ -491,7 +491,7 @@ def findpath(points, curvature=1.0):
     if curvature == 0:
         path = Bezier(None)
         path.moveto(points[0].x, points[0].y)
-        for i in range(len(points)):
+        for i in range(1, len(points)):
             path.lineto(points[i].x, points[i].y)
         return path
 

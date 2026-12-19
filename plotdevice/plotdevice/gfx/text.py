@@ -10,7 +10,7 @@ from ..lib.cocoa import *
 
 from plotdevice import DeviceError
 from .typography import *
-from .geometry import Transform, Region, Size, Point, Pair, IDENTITY, _pivot, _hull
+from .geometry import Transform, Region, Size, Point, Pair, IDENTITY, parse_frame, _pivot, _hull, _finite
 from .colors import Color, Pattern
 from .bezier import Bezier
 from .atoms import TransformMixin, ColorMixin, EffectsMixin, StyleMixin, FrameMixin, Grob
@@ -63,7 +63,7 @@ _RTL = re.compile('[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\U00010800-\U00010fff
 _ASCII = NSCharacterSet.characterSetWithRange_((0x20, 0x5f))
 
 # a CoreText-typeset line and its placement
-LineLayout = namedtuple('LineLayout', ['ctline', 'x', 'baseline', 'width', 'height', 'frame_x', 'frame_w', 'ascender', 'fonts'])
+LineLayout = namedtuple('LineLayout', ['ctline', 'x', 'baseline', 'width', 'height', 'frame_x', 'frame_w', 'ascender', 'descent', 'fonts'])
 
 # a font's line metrics and charset
 FontInfo = namedtuple('FontInfo', ['line_height', 'baseline', 'ascender', 'charset', 'covers_ascii', 'covered'])
@@ -73,7 +73,7 @@ class Text(EffectsMixin, TransformMixin, FrameMixin, StyleMixin, Grob):
     # from EffectsMixin:   alpha blend shadow
     # from FrameMixin:    x y width height
     # from StyleMixin:     stylesheet fill _parse_style()
-    stateAttrs = ('_nodes', '_paints')
+    stateAttrs = ('_nodes', '_paints', '_center')
     opts = ('str', 'xml', 'src')
 
     def __init__(self, *args, **kwargs):
@@ -100,27 +100,29 @@ class Text(EffectsMixin, TransformMixin, FrameMixin, StyleMixin, Grob):
             return
 
         # let the various mixins have a crack at the kwargs
-        super(Text, self).__init__(**kwargs)
+        super().__init__(**kwargs)
 
         # maintain a lookup table of nodes within xml input
         self._nodes = {}
         self._paints = {} # each run's Color or Pattern, keyed by its PDColor
+        self._center = None # a custom CENTER-mode origin, stored as an offset from x & y
 
         # use the first positional arg if no xml/str/src kwarg was passed
         if not any(o in kwargs for o in self.opts) and len(args):
             kwargs['str'], args = str(args[0]), args[1:]
 
-        # merge in any numlike positional args to define bounds
-        if args:
-            try:
-                self._frame._parse(args)
-            except:
-                raise DeviceError("Expected an x/y point (and optional width/height) but got %r" % (args,))
+        # use any remaining positional args & kwargs to define bounds
+        if isinstance(kwargs.get('width'), str):
+            del kwargs['width'] # a typeface width, which StyleMixin has already applied
+        for attr, val in parse_frame(args, kwargs).items():
+            setattr(self._frame, attr, val)
 
         # fontify the str/xml/src arg and store it in the TextBlock
         self.append(**{k:v for k,v in kwargs.items() if k in self.opts})
-        if not self._store.length():
-            self._use_textkit()
+
+        # set a custom origin for CENTER-mode transforms
+        if kwargs.get('center') is not None:
+            self.center = kwargs['center']
 
     def __repr__(self):
         total = len(self.text)
@@ -164,14 +166,25 @@ class Text(EffectsMixin, TransformMixin, FrameMixin, StyleMixin, Grob):
                 txt = normalize("NFC", txt)
                 txt_bytes = txt.encode('utf-8')
                 txt_opts = {'CharacterEncoding': NSUTF8StringEncoding}
-                txt, info, err = NSMutableAttributedString.alloc().initWithData_options_documentAttributes_error_(
+                parsed, info, err = NSMutableAttributedString.alloc().initWithData_options_documentAttributes_error_(
                     NSData.dataWithBytes_length_(txt_bytes, len(txt_bytes)), txt_opts, None, None
                 )
 
                 # if the data got unpacked into anything more interesting than plain text,
                 # preserve its styling. otherwise fall through and style the txt val
-                if re.search(r'(html|rtf)$', info.get('UTI')):
-                    attrib_txt = txt
+                if info['DocumentType'] in (NSHTMLTextDocumentType, NSRTFTextDocumentType):
+                    attrib_txt = parsed
+
+                    # apply the fill & paragraph attributes the typesetter draws with
+                    at = 0
+                    while at < parsed.length():
+                        attrs, run = parsed.attributesAtIndex_effectiveRange_(at, None)
+                        ours = self._fontify(dict(fill=Color(attrs['NSColor'])) if 'NSColor' in attrs else {})
+                        parsed.addAttribute_value_range_('PDColor', ours['PDColor'], run)
+                        parsed.addAttribute_value_range_('CTForegroundColorFromContext', True, run)
+                        if 'NSParagraphStyle' not in attrs:
+                            parsed.addAttribute_value_range_('NSParagraphStyle', ours['NSParagraphStyle'], run)
+                        at += run.length
 
         if txt is not None and not attrib_txt:
             # convert non-textual `str` args to strings
@@ -232,14 +245,81 @@ class Text(EffectsMixin, TransformMixin, FrameMixin, StyleMixin, Grob):
             self._store.beginEditing()
             self._store.appendAttributedString_(attrib_txt)
             self._store.endEditing()
+        self._edited()
 
-            # switch to TextKit once it exceeds one line
-            if self._engine is None:
-                self._line = self._typeset_line()
-                if self._line is None:
-                    self._use_textkit()
-            else:
-                self._resized()
+    def update(self, mapping=None, **kwargs):
+        """Assign new values to one or more properties and re-typeset accordingly"""
+        if isinstance(mapping, dict):
+            kwargs = dict(mapping)
+        style = self._style_args(kwargs)
+        super().update(kwargs)
+        if not style:
+            return
+
+        content = {arg: style.pop(arg) for arg in self.opts if arg in style}
+        fill_given = 'fill' in self._parse_style(**style)
+        store = self._store
+
+        # don't outdent paragraphs broken across an overleaf()
+        outdented = lambda graf: graf.firstLineHeadIndent() < graf.headIndent()
+        continued = False
+        if store.length() and outdented(self._fontify({})['NSParagraphStyle']):
+            continued = not outdented(store.attribute_atIndex_effectiveRange_('NSParagraphStyle', 0, None)[0])
+        if style:
+            self._update_style(**style)
+
+        # if the text changed, typeset using the existing style and layout
+        if content:
+            store.beginEditing()
+            store.deleteCharactersInRange_((0, store.length()))
+            store.endEditing()
+            self._nodes, self._paints, self._fill_cache, self._line = {}, {}, None, None
+            self.append(**content)
+            return
+
+        # otherwise restyle every run, overwriting only the attributes the args affect
+        changed = set()
+        if fill_given:
+            changed.add('PDColor')
+            self._paints, self._fill_cache = {}, None
+        for arg in style:
+            if arg in self.layoutOpts:
+                changed.add('NSParagraphStyle')
+            elif arg == 'tracking':
+                changed.add('NSKern')
+            elif arg != 'fill':
+                changed.update(('NSFont', 'NSParagraphStyle', 'NSKern')) # apply type changes to the whole text in a single run
+        attrs = self._fontify({})
+        store.beginEditing()
+        for attr in changed:
+            store.addAttribute_value_range_(attr, attrs[attr], (0, store.length()))
+        store.endEditing()
+
+        # redo the flush-left first lines that append() sets up
+        if 'NSParagraphStyle' in changed:
+            Text._dedent(store, inherit=continued)
+            for m in re.finditer(r'\n\x08|\n\n+[^\n]', store.string()):
+                Text._dedent(store, m.end()-1)
+        self._edited()
+
+    @classmethod
+    def _style_args(cls, kwargs):
+        # extract text()'s content & style args, removing them from the kwargs dict
+        typeset = {}
+        for arg in list(kwargs):
+            frame_width = arg == 'width' and not isinstance(kwargs[arg], str) # refers to a font (not frame) width
+            if arg in cls.opts + StyleMixin.opts and not frame_width:
+                typeset[arg] = kwargs.pop(arg)
+        return typeset
+
+    def _edited(self):
+        # switch to TextKit if longer than a single line
+        if self._engine is None:
+            self._line = self._typeset_line()
+            if self._line is None:
+                self._use_textkit()
+        else:
+            self._resized()
 
     def _use_textkit(self):
         # set up TextKit for complex/multiline runs
@@ -299,7 +379,7 @@ class Text(EffectsMixin, TransformMixin, FrameMixin, StyleMixin, Grob):
 
         # check whether the text fits on a single line (omitting trailing spaces)
         ctline = CTLineCreateWithAttributedString(store)
-        full = CTLineGetTypographicBounds(ctline, None, None, None)[0]
+        full, _, descent, _ = CTLineGetTypographicBounds(ctline, None, None, None)
         visible = full - CTLineGetTrailingWhitespaceWidth(ctline)
         if width is not None:
             room = width * dpx - head - tail
@@ -350,7 +430,7 @@ class Text(EffectsMixin, TransformMixin, FrameMixin, StyleMixin, Grob):
             x = head + (width * dpx - head - tail - visible) * flush
             used = min(used, width * dpx - tail - x) # trailing spaces hang past
             frame_x, frame_w = 0.0, width * dpx
-        return LineLayout(ctline, x, line_height - below, used, line_height, frame_x, frame_w, first_ascender, fonts)
+        return LineLayout(ctline, x, line_height - below, used, line_height, frame_x, frame_w, first_ascender, descent, fonts)
 
     @staticmethod
     def _font_info(font):
@@ -742,6 +822,41 @@ class Text(EffectsMixin, TransformMixin, FrameMixin, StyleMixin, Grob):
         return xf
 
     @property
+    def _fulcrum(self):
+        # the transform origin used in CENTER mode
+        if self._center is not None:
+            return self.baseline + self._center
+        dpx = self._grid.dpx
+        x, y = self.x * dpx, self.y * dpx
+
+        # union the non-empty blocks' frames
+        if self._engine is None:
+            line = self._line
+            x0, y0 = x + line.frame_x, y - line.ascender
+            x1, y1 = x0 + line.frame_w, y + line.descent
+        else:
+            xs, ys = [], []
+            for block in self._blocks:
+                w, h = block._frame.size
+                fit = block._fit if not (w and h) else None
+                bw = w * dpx if w else fit.width
+                bh = h * dpx if h else block._depth
+                if bw > 0 and bh > 0:
+                    bx = (self.x + block._frame.origin.x) * dpx
+                    by = (self.y + block._frame.origin.y) * dpx - block._headroom
+                    xs += [bx, bx + bw]
+                    ys += [by, by + bh]
+            x0, y0, x1, y1 = (min(xs), min(ys), max(xs), max(ys)) if xs else (0.0, 0.0, 0.0, 0.0)
+        return Point((x0 + x1) / 2.0 / dpx, (y0 + y1) / 2.0 / dpx)
+
+    def _get_center(self):
+        """The origin point for CENTER-mode transforms (set it to None to use the middle text block)"""
+        return self._fulcrum
+    def _set_center(self, pt):
+        self._center = None if pt is None else _finite(pt) - self.baseline
+    center = property(_get_center, _set_center)
+
+    @property
     def _screen_matrix(self):
         """The matrix the text block is drawn with.
 
@@ -761,27 +876,9 @@ class Text(EffectsMixin, TransformMixin, FrameMixin, StyleMixin, Grob):
             a, b, c, d, mx, my = matrix
             return (a, b, c, d, mx + a * x + c * top, my + b * x + d * top)
 
-        # union the non-empty blocks' frames
-        if self._engine is None:
-            line = self._line
-            x0, y0 = x + line.frame_x, y - line.ascender
-            x1, y1 = x0 + line.frame_w, y0 + line.height
-        else:
-            xs, ys = [], []
-            for block in self._blocks:
-                w, h = block._frame.size
-                fit = block._fit if not (w and h) else None
-                bw = w * dpx if w else fit.width
-                bh = h * dpx if h else fit.height
-                if bw > 0 and bh > 0:
-                    bx = (self.x + block._frame.origin.x) * dpx
-                    by = (self.y + block._frame.origin.y) * dpx - block._headroom
-                    xs += [bx, bx + bw]
-                    ys += [by, by + bh]
-            x0, y0, x1, y1 = (min(xs), min(ys), max(xs), max(ys)) if xs else (0.0, 0.0, 0.0, 0.0)
-
-        # apply the CTM at the frame's center
-        return _pivot(matrix, (x0 + x1) / 2.0 - x, (y0 + y1) / 2.0 - top, x, top)
+        # apply the CTM at the fulcrum
+        cx, cy = self._fulcrum
+        return _pivot(matrix, cx * dpx - x, cy * dpx - top, x, top)
 
     @property
     def _screen_transform(self):
@@ -860,7 +957,7 @@ class Text(EffectsMixin, TransformMixin, FrameMixin, StyleMixin, Grob):
             fills = fills.copy()
             for paint, pattern in patterns:
                 clear = CGColorCreate(CGColorSpaceCreateDeviceRGB(), (0, 0, 0, 0))
-                fills.setObject_forKey_(clear if gfx._state.is_rgba else pattern.cgColor, paint) # bitmaps mask them in
+                fills.setObject_forKey_(clear if gfx._state.is_bitmap else pattern.cgColor, paint) # bitmaps mask them in
         return fills
 
     def _draw(self):
@@ -874,8 +971,8 @@ class Text(EffectsMixin, TransformMixin, FrameMixin, StyleMixin, Grob):
                 self._typeset(port, self._fills()) # in bitmaps, pattern-filled runs are left for the loop below
                 patterns = {paint: fill for paint, fill in self._paints.items() if isinstance(fill, Pattern)}
 
-                # in rgba bitmaps, draw each pattern through a mask of its glyph runs (to prevent tearing)
-                if patterns and gfx._state.is_rgba:
+                # in bitmaps, draw each pattern through a mask of its glyph runs (to prevent tearing)
+                if patterns and gfx._state.is_bitmap:
                     x, y, w, h = self._render_box()
                     drawn = CGRectApplyAffineTransform(((x, y), (w, h)), gfx._state.base_ctm)
                     box = CGRectIntegral(CGRectIntersection(drawn, gfx._state.clip_box))
@@ -918,15 +1015,16 @@ class Text(EffectsMixin, TransformMixin, FrameMixin, StyleMixin, Grob):
         path = Bezier(foundry.trace_text(self))
         path.inherit(self)
 
-        # set its center-rotation fulcrum based on the blocks' bounds rect
-        origin, size = self.frame
-        path._fulcrum = origin + size/2.0
-
         # flip the assembled path and slide it into the proper x/y position
-        return self._flipped_transform.apply(path)
+        path = self._flipped_transform.apply(path)
+
+        # use the same CENTER-mode transform origin as the text
+        path._fulcrum = self._fulcrum
+        path._anchor = Point(self.x, self.y) # the baseline origin, like the text's own x & y
+        return path
 
 
-class TextFragment(object):
+class TextFragment:
     """Represents a substring region within a Text object (via its `find` or `select` method)
 
     Properties:
@@ -1104,12 +1202,13 @@ class TextFragment(object):
         path = Bezier(foundry.trace_text(self._parent, (self.start, len(self))))
         path.inherit(self._parent)
 
-        # set its center-rotation fulcrum based on the blocks' bounds rect
-        origin, size = self._parent.frame
-        path._fulcrum = origin + size/2.0
-
         # flip the assembled path and slide it into the proper x/y position
-        return self._parent._flipped_transform.apply(path)
+        path = self._parent._flipped_transform.apply(path)
+
+        # use the same CENTER-mode transform origin as the text
+        path._fulcrum = self._parent._fulcrum
+        path._anchor = Point(self._parent.x, self._parent.y)
+        return path
 
 class TextBlock(FrameMixin, Grob):
     """Defines a layout region for a Text object's typesetter.
@@ -1202,6 +1301,27 @@ class TextBlock(FrameMixin, Grob):
         size = self._parent._engine.usedRectForTextContainer_(self._block).size
         # add 1px of extra padding to the width (b/c believe it or not usedRectForTextContainer is buggy...)
         return Size(size.width + 1, size.height)
+
+    @property
+    def _depth(self):
+        # the px distance from the block's top to its last line's descender
+        parent, glyphs = self._parent, self._glyphs
+        if not glyphs.length:
+            return self._fit.height
+        engine = parent._engine
+        rect, line = engine.lineFragmentRectForGlyphAtIndex_effectiveRange_(glyphs.location + glyphs.length - 1, None)
+        baseline = rect.origin.y + engine.locationForGlyphAtIndex_(line.location).y
+        chars, _ = engine.characterRangeForGlyphRange_actualGlyphRange_(line, None)
+        descent, at, end = 0.0, chars.location, chars.location + chars.length
+        while at < end:
+            font, run = parent._store.attribute_atIndex_effectiveRange_('NSFont', at, None)
+            if font is not None:
+                descent = max(descent, -font.descender())
+            at = run.location + run.length
+
+        # textkit puts the leading above the first baseline, but the block's top is its ascender
+        lead = parent._headroom * parent._grid.dpx - self._headroom
+        return baseline + descent - lead
 
     @property
     def _shift(self):

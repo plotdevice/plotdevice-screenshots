@@ -29,7 +29,7 @@ def _image(path):
 
 class ColorTests(PlotDeviceTestCase):
     def setUp(self):
-        super(ColorTests, self).setUp()
+        super().setUp()
         _ctx._resetContext()
         self.tmp = tempfile.mkdtemp()
 
@@ -489,7 +489,8 @@ class ColorTests(PlotDeviceTestCase):
 
     def test_pattern_fills_tile_without_seams(self):
         # shapes, strokes, clips, and text filled with a pattern tile as the whole canvas does, with no torn pixels
-        tile = 'tests/_in/macpaint-tile.png'
+        with pattern(16) as tile: # a drawn tile, rasterized before tiling in rgb bitmaps
+            image('tests/_in/macpaint-tile.png', 0, 0)
         def exported(scene, paint):
             clear(all)
             size(150, 90)
@@ -512,6 +513,78 @@ class ColorTests(PlotDeviceTestCase):
             covered = [i for i in pixels if shape[i:i + 3] == bytes(3)] # where the shape fully covers the pixel
             torn = sum(drawn[i:i + px] != whole[i:i + px] for i in covered)
             self.assertEqual(torn, 0, name)
+
+    def test_patterns_have_no_seams(self):
+        # a rotated or shrunk solid tile (bitmap or drawn) stays solid, and a magnified tile's boundaries blend like its interior edges
+        def tile(name, *shades):
+            path = join(self.tmp, name)
+            clear(all)
+            size(16, 16)
+            for i, shade in enumerate(shades):
+                rect(16 / len(shades) * i, 0, 16 / len(shades), 16, fill=shade)
+            export(path)
+            return path
+        def exported(paint):
+            clear(all)
+            size(80, 80)
+            rect(0, 0, 80, 80, fill=paint)
+            export(join(self.tmp, 'tiled.png'), zoom=2)
+            return _image(join(self.tmp, 'tiled.png'))[1:]
+        data, row, px = exported(Pattern(tile('solid.png', 'teal')).rotate(-20))
+        interior = {data[y * row + x * px:y * row + x * px + px] for y in range(8, 152) for x in range(8, 152)}
+        self.assertEqual(len(interior), 1)
+        data, row, px = exported(Pattern(tile('solid.png', 'teal'), width=.25).rotate(-20)) # shrunk 1/32 before tiling
+        shrunk = {data[y * row + x * px:y * row + x * px + px] for y in range(8, 152) for x in range(8, 152)}
+        self.assertEqual(shrunk, interior)
+        with pattern(16) as drawn:
+            rect(0, 0, 16, 16, fill='teal')
+        data, row, px = exported(drawn.copy().rotate(-20)) # rasterized before tiling, so no cell-edge hairlines
+        vector = {data[y * row + x * px:y * row + x * px + px] for y in range(8, 152) for x in range(8, 152)}
+        self.assertEqual(len(vector), 1)
+        with pattern(16) as black:
+            rect(0, 0, 16, 16, fill=color(0, 0, 0, 1, mode=CMYK))
+        clear(all)
+        size(80, 80)
+        rect(0, 0, 80, 80, fill=black.copy().rotate(-20))
+        export(join(self.tmp, 'tiled.tiff'), zoom=2, colors=CMYK)
+        _, data, row, px = _image(join(self.tmp, 'tiled.tiff'))
+        inks = {data[y * row + x * px:y * row + x * px + 4] for y in range(8, 152) for x in range(8, 152)}
+        self.assertEqual(inks, {bytes((0, 0, 0, 255))}) # cmyk bitmaps tile with layers, keeping pure k
+        data, row, px = exported(Pattern(tile('halves.png', .25, .75)))
+        green = lambda x: data[80 * row + x * px + 1]
+        inner = [green(x) for x in range(13, 19)] # the edge inside the first tile
+        bound = [green(x) for x in range(29, 35)] # the edge between the first two tiles
+        self.assertEqual(bound, [inner[0] + inner[-1] - v for v in inner])
+
+    def test_bitmap_pattern_tilings_stay_within_budget(self):
+        # fills draw the same when the tiling cache evicts, and it stays within its budget
+        from plotdevice.gfx import colors
+        tile = join(self.tmp, 'tile.png')
+        clear(all)
+        size(16, 16)
+        rect(0, 0, 8, 8, fill='teal')
+        export(tile)
+        paints = [Pattern(tile, x=3 * i) for i in range(6)]
+        def exported():
+            clear(all)
+            size(120, 120)
+            for i in range(60):
+                rect((i * 37) % 100, (i * 23) % 100, 20, 20, fill=paints[i % 6])
+            export(join(self.tmp, 'tiled.png'), zoom=2)
+            return _image(join(self.tmp, 'tiled.png'))[1]
+        _ctx._tilecache.clear()
+        roomy = exported()
+        self.assertGreater(_ctx._tilecache._bytes, 0) # drawn through the document's cache
+        budget = colors.Tilings.BUDGET
+        colors.Tilings.BUDGET = 3 * 40 * 40 * 4 # three box renders
+        try:
+            _ctx._tilecache.clear()
+            tight = exported()
+            self.assertLessEqual(_ctx._tilecache._bytes, colors.Tilings.BUDGET)
+        finally:
+            colors.Tilings.BUDGET = budget
+            _ctx._tilecache.clear()
+        self.assertEqual(tight, roomy)
 
     def test_plotted_canvases_draw_in_the_exports_colors(self):
         # a canvas plotted before the export resolves its colors as the export does
@@ -1094,7 +1167,7 @@ class ColorTests(PlotDeviceTestCase):
         # Run Fullscreen keeps the window's proof
         from plotdevice.gui.views import FullscreenView
         from plotdevice.gfx.profiles import Proof
-        class Presenter(object):
+        class Presenter:
             def render(self, frame, *args, **kwargs):
                 self.frame = frame
         self._press_swatches()

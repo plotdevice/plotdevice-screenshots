@@ -1,15 +1,18 @@
 # encoding: utf-8
 import re
 import json
+import math
 import colorsys
 import warnings
 import objc
+from collections import OrderedDict as odict
+from functools import cached_property
 from ..lib.cocoa import *
 
 from plotdevice import DeviceError
 from ..util import _copy_attr, _copy_attrs, _flatten, trim_zeroes, rsrc_path, numlike
 from .. import gfx
-from .geometry import Transform
+from .geometry import Transform, Size, CORNER
 from .profiles import RGB, HSV, HSB, CMYK, GREY, P3, SRGB, REC709, REC2020, GRACOL, GRACOL_UNCOATED, SWOP, FOGRA39, FOGRA47, \
                       Profile, Press
 
@@ -54,7 +57,7 @@ def _components(cg):
 def _matched(cg, space):
     return CGColorCreateCopyByMatchingToColorSpace(space, kCGRenderingIntentDefault, cg, None)
 
-class Color(object):
+class Color:
 
     def __init__(self, *args, **kwargs):
         Color.validate(kwargs)
@@ -533,6 +536,9 @@ class Color(object):
             values = tuple(_clamp(float(v)) for v in components)
             return CGColorCreate(GENERIC_CMYK, values), values
         *values, alpha = components
+        if not numlike(alpha):
+            badalpha = "Alpha values must be numbers (not %r)" % (alpha,)
+            raise DeviceError(badalpha)
         if scheme == HSV:
             h, s, v = values
             values = colorsys.hsv_to_rgb(h % 1.0, s, v)
@@ -571,26 +577,146 @@ class Color(object):
             s = "".join(s[::2])
         return "#"+s
 
-class Pattern(object):
-    def __init__(self, img, *coords, x=None, y=None, width=None, height=None):
+class Tilings:
+    BUDGET = 64 * 2**20 # max size in bytes of cached renders and shrunk tiles
+    OVERHEAD = 2**18    # approximate measure of a render's fixed cost, in pixels
+    BOXED = 32          # max number of 'box' tilings being tracked for promotion to 'whole port'
+
+    def __init__(self):
+        self._contexts = {}   # CIContexts by color space
+        self._kept = odict()  # renders and shrunk tiles, least recently used first
+        self._bytes = 0       # their total size
+        self._boxed = odict() # pixels rendered in boxes per tiling, least recently used first
+
+    def render(self, source, matrix, box, port, space):
+        """The tiling of `source` under `matrix` covering `box`, and the area it was rendered across"""
+        # reuse a cached render of the whole port or of this box (if one exists)
+        tiling = source, tuple(matrix), space
+        whole = CGRectMake(0, 0, *port)
+        for area in (whole, box):
+            render = self._recall((tiling, tuple(area.origin) + tuple(area.size)))
+            if render is not None:
+                return render, area
+
+        # render just the box until the tiling's boxes have cost as much as a whole-port render, then render the port if it fits
+        boxed = self._boxed.pop(tiling, 0) + box.size.width * box.size.height + self.OVERHEAD
+        fits = port[0] * port[1] * 4 <= self.BUDGET
+        if fits and boxed >= port[0] * port[1] + self.OVERHEAD:
+            area = whole
+        else:
+            area = box
+            self._boxed[tiling] = boxed
+            if len(self._boxed) > self.BOXED:
+                self._boxed.popitem(last=False)
+
+        if space not in self._contexts:
+            self._contexts[space] = CIContext.contextWithOptions_({kCIContextWorkingColorSpace: space, kCIContextOutputColorSpace: space})
+
+        # for tiles that are being scaled down, shrink to device resolution first (otherwise core image will take forever)
+        a, b, c, d, _, _ = matrix
+        pw, ph = CGImageGetWidth(source), CGImageGetHeight(source)
+        w, h = min(pw, math.ceil(pw * math.hypot(a, b))), min(ph, math.ceil(ph * math.hypot(c, d)))
+        if (w, h) != (pw, ph):
+            fx, fy = w / pw, h / ph
+            shrunk = self._recall((source, w, h, space))
+            if shrunk is None:
+                mx, my = math.ceil(4 / fx), math.ceil(4 / fy) # include enough neighbor overlap for the lanczos kernel to get correct results
+                wrapped = CIImage.imageWithCGImage_(source).imageByApplyingFilter_withInputParameters_(
+                    'CIAffineTile', {'inputTransform': NSAffineTransform.transform()}).imageByCroppingToRect_(((-mx, -my), (pw + 2 * mx, ph + 2 * my)))
+                scaled = wrapped.imageByApplyingFilter_withInputParameters_('CILanczosScaleTransform', {'inputScale': fy, 'inputAspectRatio': fx / fy})
+                shrunk = self._keep((source, w, h, space), self._contexts[space].createCGImage_fromRect_(scaled, ((0, 0), (w, h))))
+            source = shrunk
+            matrix = CGAffineTransformConcat(CGAffineTransformMakeScale(1 / fx, 1 / fy), matrix)
+
+        # repeat the tile (without resampling) and flatten it, so it draws as one image and internal tile seams disappear
+        tiled = CIImage.imageWithCGImage_(source).imageByApplyingFilter_withInputParameters_(
+            'CIAffineTile', {'inputTransform': NSAffineTransform.transform()})
+        reach = CGRectInset(CGRectApplyAffineTransform(area, CGAffineTransformInvert(matrix)), -2, -2)
+        block = tiled.imageByCroppingToRect_(reach).imageByInsertingIntermediate()
+        render = self._contexts[space].createCGImage_fromRect_(block.imageByApplyingTransform_(matrix), area)
+        return self._keep((tiling, tuple(area.origin) + tuple(area.size)), render), area
+
+    def clear(self):
+        """Drop every kept render and shrunk tile"""
+        with gfx._render_lock: # wait for the render thread to be idle
+            self._kept.clear()
+            self._boxed.clear()
+            self._bytes = 0
+
+    def _recall(self, key):
+        found = self._kept.get(key)
+        if found is not None:
+            self._kept.move_to_end(key)
+        return found
+
+    def _keep(self, key, image):
+        # evict the least recently used until under budget (possibly `image` itself)
+        self._kept[key] = image
+        self._bytes += CGImageGetBytesPerRow(image) * CGImageGetHeight(image)
+        while self._bytes > self.BUDGET:
+            _, dropped = self._kept.popitem(last=False)
+            self._bytes -= CGImageGetBytesPerRow(dropped) * CGImageGetHeight(dropped)
+        return image
+
+TILINGS = Tilings()
+
+class Pattern:
+    def __init__(self, src, *size, width=None, height=None, x=None, y=None):
         from .image import Image, Snapshot
-        if isinstance(img, Snapshot) or hasattr(img, 'commit'):
+        from .bezier import Bezier
+        width, height = Pattern._dimensions(size, width, height)
+        empty = isinstance(src, Pattern) and src._image is None
+        if src is None or empty or isinstance(src, Bezier):
+            self._image, self._transform, self._placement = None, Transform(), (width, height, x, y)
+            if empty:
+                # empty until content is added in a with-block
+                self._transform, self._placement = src._transform.copy(), src._placement
+            elif isinstance(src, Bezier):
+                # tile the path at its bounds, scaled to the width or height
+                shape = src.copy()
+                shape.fit(width=width, height=height)
+                self._placement = None, None, x, y
+                with self:
+                    _ctx.plot(shape)
+            return
+        elif isinstance(src, Snapshot) or hasattr(src, 'commit'):
             notimage = "Pattern() takes an image, not a canvas"
             raise DeviceError(notimage)
+        elif not isinstance(src, (str, Image, Pattern)):
+            badsrc = "a pattern can be made from an image, a file path or url, a Bezier, or another Pattern (not %s)" % type(src).__name__
+            raise DeviceError(badsrc)
 
-        # adjustments to the tiling, applied at its origin, and a pattern() tile's size
-        if isinstance(img, Pattern):
-            tile, self._transform, self._size = img._image, img._transform.copy(), img._size
+        # copy the pattern's tile & placement (or start from an untransformed image)
+        if isinstance(src, Pattern):
+            tile, self._transform, self._size, self._origin = src._image, src._transform.copy(), src._size, src._origin
         else:
-            tile, self._transform, self._size = img, Transform(), None
+            tile, self._transform, self._size, self._origin = src, Transform(), None, (0, 0)
 
         placement = {k: v for k, v in dict(x=x, y=y, width=width, height=height).items() if v is not None}
-        if isinstance(tile, Image) and not (coords or placement):
+        if isinstance(tile, Image) and not placement:
             self._image = tile.copy() # tiled from where it would draw
         elif isinstance(tile, Snapshot):
-            self._image = Snapshot(tile, *coords, **placement) # a pattern() tile, moved
+            # the snapshot is the whole canvas, so scale the tile's new size up to match
+            whole, cell = tile.size, tile._from_px(self._size)
+            for dim in ('width', 'height'):
+                if dim in placement:
+                    placement[dim] *= getattr(whole, dim) / getattr(cell, dim)
+            self._image = Snapshot(tile, **placement) # a pattern() tile, moved
         else:
-            self._image = Image(tile, *coords, **placement) # placed as image(tile, ...) would be
+            self._image = Image(tile, **placement) # placed as image(tile, ...) would be
+
+    @staticmethod
+    def _dimensions(size, width, height):
+        # a tile's width & height, from numbers (one for both) or the width= & height= keywords
+        if len(size) > 2:
+            badsize = "a pattern's size is one number, or a width and height (not %i numbers)" % len(size)
+            raise DeviceError(badsize)
+        if size and (width is not None or height is not None):
+            twice = "a pattern's size can be given as numbers or as width= & height=, not both"
+            raise DeviceError(twice)
+        if size:
+            return (size[0], size[0]) if len(size) == 1 else size
+        return width, height
 
     def _get_transform(self):
         return self._transform
@@ -620,10 +746,17 @@ class Pattern(object):
 
     @property
     def cgColor(self):
+        return self._pattern_color(self._pattern_matrix)
+
+    @property
+    def _pattern_matrix(self):
+        # the matrix from tile to device space
+        placed = CGAffineTransformConcat(self._image._screen_matrix, gfx._state.base_ctm)
+        return CGAffineTransformConcat(tuple(self._transform.matrix), placed)
+
+    def _pattern_color(self, matrix):
         # cache 'tiles' (based on the pattern's matrix & ink) on the source Image itself
         frame = gfx._state.frame
-        placed = CGAffineTransformConcat(self._image._screen_matrix, gfx._state.base_ctm)
-        matrix = CGAffineTransformConcat(tuple(self._transform.matrix), placed)
         key = tuple(matrix), gfx._state.output.ink, frame and frame.output
         tiles = self._image._tiles
         try:
@@ -648,6 +781,7 @@ class Pattern(object):
             snapshot = Frame(snapshot, frame.output) # in the colors of the frame it fills
         scale = abs(matrix.a * matrix.d - matrix.b * matrix.c) ** .5
         flip = (scale, 0, 0, -scale, 0, size.height * scale) # a y-up tile at the render's scale, for shadows in PDFs
+        x, y = self._origin
 
         def cell(info, port):
             NSGraphicsContext.saveGraphicsState()
@@ -656,6 +790,8 @@ class Pattern(object):
                 if snapshot is not None:
                     CGContextConcatCTM(port, flip)
                     CGContextClipToRect(port, ((0, 0), size)) # tiles end at the size pattern() gave them
+                    if x or y:
+                        CGContextTranslateCTM(port, -x, -y) # a tile sized to its drawing starts at the drawing's corner
                     snapshot.draw() # re-enters the render lock
                 elif vectors:
                     if isinstance(rep, NSPDFImageRep):
@@ -680,70 +816,174 @@ class Pattern(object):
         tiles[key] = CGColorCreateWithPattern(CGColorSpaceCreatePattern(None), tile, [1.0])
         return tiles[key]
 
+    @cached_property
+    def _bitmap(self):
+        # a bitmap tile's CGImage (None for vector tiles)
+        from .image import PDSVGImageRep, Snapshot
+        if isinstance(self._image, Snapshot):
+            return None
+        reps = self._image._nsImage.representations()
+        if any(isinstance(rep, (NSPDFImageRep, PDSVGImageRep)) for rep in reps):
+            return None
+        rep = max(reps, key=lambda r: r.pixelsWide() * r.pixelsHigh(), default=None)
+        return rep.CGImage() if isinstance(rep, NSBitmapImageRep) else None
+
     def _fill(self, port):
-        # a long-standing Core Graphics bug tears pattern fills at the first cell boundary,
-        # so add an invisible path segment to shift the damaged portion outside of the clip
         ctm = CGContextGetCTM(port)
         drawn = CGRectApplyAffineTransform(CGContextGetPathBoundingBox(port), ctm)
-        placed = CGAffineTransformConcat(self._image._screen_matrix, gfx._state.base_ctm)
-        tiling = CGAffineTransformConcat(tuple(self._transform.matrix), placed)
-        cell = CGRectApplyAffineTransform(((0, 0), self._size or self._image._nsImage.size()), tiling)
         (cx, cy), (cw, ch) = clip = gfx._state.clip_box
-        x, y = drawn.origin.x - cell.size.width, drawn.origin.y + drawn.size.height / 2
-        if gfx._state.clip_depth == 0 and x >= cx: # inside a clip, the clip's box is the one that counts
-            y = min(max(y, cy + .5), cy + ch - .5)
-            CGContextAddRect(port, CGRectApplyAffineTransform(((x, y), (.02, .02)), CGAffineTransformInvert(ctm)))
-        elif gfx._state.is_rgba:
+        if gfx._state.is_bitmap:
+            # tiles in bitmaps are resampled rather than drawn as a CGPattern
             CGContextSaveGState(port)
             CGContextClip(port)
             self._tile(port, CGRectIntegral(CGRectIntersection(drawn, clip)))
             CGContextRestoreGState(port)
             return
+
+        # a long-standing Core Graphics bug tears pattern fills at the first cell boundary,
+        # so add an invisible path segment to shift the damaged portion outside of the clip
+        cell = CGRectApplyAffineTransform(((0, 0), self._size or self._image._nsImage.size()), self._pattern_matrix)
+        x, y = drawn.origin.x - cell.size.width, drawn.origin.y + drawn.size.height / 2
+
+        # determine whether the invisible path hack will even work
+        wants_speck = gfx._state.clip_depth == 0 and x >= cx
+        if wants_speck:
+            y = min(max(y, cy + .5), cy + ch - .5)
+            CGContextAddRect(port, CGRectApplyAffineTransform(((x, y), (.02, .02)), CGAffineTransformInvert(ctm)))
         CGContextSetFillColorWithColor(port, self.cgColor)
         CGContextDrawPath(port, kCGPathFill)
 
     def _tile(self, port, box, coverage=None):
-        # prevent tearing by filling an offscreen bitmap with the pattern, then drawing it to box
-        (x, y), (w, h) = box.origin, box.size
-        if w < 1 or h < 1:
+        # draw the tiling into box, optionally masked by `coverage`
+        (bx, by), (bw, bh) = box.origin, box.size # a Region in device pixels
+        if bw < 1 or bh < 1:
             return
-        bitmap = CGBitmapContextCreate(None, int(w), int(h), 8, 0, CGBitmapContextGetColorSpace(port),
-                                       kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host)
-        CGContextSetPatternPhase(bitmap, (-x, -y)) # align offscreen pattern cells with their destination
-        CGContextSetFillColorWithColor(bitmap, self.cgColor)
-        CGContextFillRect(bitmap, ((0, 0), (w, h)))
-        if coverage is not None:
-            CGContextSetBlendMode(bitmap, kCGBlendModeDestinationIn) # keep the pattern only where `coverage` is opaque
-            CGContextDrawImage(bitmap, ((0, 0), (w, h)), coverage)
+        space = CGBitmapContextGetColorSpace(port)
+        cmyk = CGColorSpaceGetModel(space) == kCGColorSpaceModelCMYK
+        tilings = gfx._state.tilings or TILINGS
+        pattern_matrix = self._pattern_matrix
+        a, b, c, d, _, _ = pattern_matrix
+        w, h = self._size or self._image._nsImage.size()
+        dw, dh = max(1, round(w * math.hypot(a, b))), max(1, round(h * math.hypot(c, d))) # the tile's size on the device
+
+        # create a `stamp` to be drawn for each of the pattern's repeats
+        source = self._bitmap
+        if source is None:
+            # vector patterns need to be aligned to the pixel grid to prevent AA seams, so leave rotation/skew/offset out of the stamp
+            scaled = CGAffineTransformConcat(CGAffineTransformMakeScale(dw / w, -dh / h), CGAffineTransformMakeTranslation(0, dh))
+            unrotated = self._pattern_color(scaled)
+        if cmyk:
+            # draw the stamp to a layer (since CMYK lacks alpha) at the scale needed for output
+            pw, ph = (dw, dh) if source is None else (min(dw, CGImageGetWidth(source)), min(dh, CGImageGetHeight(source)))
+            stamp = CGLayerCreateWithContext(port, (pw, ph), None)
+            if source is None:
+                CGContextSetFillColorWithColor(CGLayerGetContext(stamp), unrotated)
+                CGContextFillRect(CGLayerGetContext(stamp), ((0, 0), (pw, ph)))
+            else:
+                if CGColorSpaceGetModel(CGImageGetColorSpace(source)) == kCGColorSpaceModelCMYK:
+                    source = CGImageCreateCopyWithColorSpace(source, space) # preserve numbers for cmyk bitmaps and relabel to match the press profile
+                CGContextSetInterpolationQuality(CGLayerGetContext(stamp), kCGInterpolationHigh)
+                CGContextDrawImage(CGLayerGetContext(stamp), ((0, 0), (pw, ph)), source)
+        else:
+            # for RGB output, rasterize vectors (cached for later) and use bitmaps as-is
+            stamp = source if source is not None else tilings._recall((unrotated, space))
+            if stamp is None:
+                image = CGBitmapContextCreate(None, dw, dh, 8, 0, space, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host)
+                CGContextSetFillColorWithColor(image, unrotated)
+                CGContextFillRect(image, ((0, 0), (dw, dh)))
+                stamp = tilings._keep((unrotated, space), CGBitmapContextCreateImage(image))
+            pw, ph = CGImageGetWidth(stamp), CGImageGetHeight(stamp)
+
+        # incorporate pattern's rotation/skew/offset, which were omitted from the stamp itself
+        matrix = CGAffineTransformConcat((w / pw, 0, 0, -h / ph, 0, h), pattern_matrix)
+
+        # tile the stamp and fill `box` with it (potentially masked by `coverage`)
         CGContextSaveGState(port)
-        CGContextConcatCTM(port, CGAffineTransformInvert(CGContextGetCTM(port)))
-        CGContextDrawImage(port, box, CGBitmapContextCreateImage(bitmap))
+        CGContextConcatCTM(port, CGAffineTransformInvert(CGContextGetCTM(port))) # box, coverage, & matrix are already in device pixels
+        if coverage is not None:
+            CGContextClipToMask(port, box, coverage)
+        if cmyk:
+            # draw the stamp repeatedly to fill a block that covers the whole `box` area
+            (rx, ry), (rw, rh) = CGRectApplyAffineTransform(box, CGAffineTransformInvert(matrix))
+            i0, j0 = math.floor(rx / pw), math.floor(ry / ph)
+            cols, rows = math.ceil((rx + rw) / pw) - i0, math.ceil((ry + rh) / ph) - j0
+            row = CGLayerCreateWithContext(port, (cols * pw, ph), None)
+            for i in range(cols):
+                CGContextDrawLayerInRect(CGLayerGetContext(row), ((i * pw, 0), (pw, ph)), stamp)
+            block = CGLayerCreateWithContext(port, (cols * pw, rows * ph), None)
+            for j in range(rows):
+                CGContextDrawLayerInRect(CGLayerGetContext(block), ((0, j * ph), (cols * pw, ph)), row)
+            CGContextConcatCTM(port, matrix)
+            CGContextDrawLayerInRect(port, ((i0 * pw, j0 * ph), (cols * pw, rows * ph)), block)
+        else:
+            # let core image handle the tiling of the stamp to fill the `box`
+            size = CGBitmapContextGetWidth(port), CGBitmapContextGetHeight(port)
+            field, area = tilings.render(stamp, matrix, box, size, space)
+            (ax, ay), (aw, ah) = area.origin, area.size # the rendered area (either `box` or the whole `port`)
+            CGContextDrawImage(port, box, CGImageCreateWithImageInRect(field, ((bx - ax, (ay + ah) - (by + bh)), (bw, bh))))
         CGContextRestoreGState(port)
 
-    # fill() and stroke() both cache the previous canvas state by creating a _rollback attr.
-    # act as a context manager if there's a fill/stroke state to revert to at the end of the block.
     def __enter__(self):
-        if not hasattr(self, '_rollback'):
+        if self._image is None:
+            # handle `with pattern()`, defining the stamp with the block's drawing commands
+            from .canvas import Canvas
+            tile = Canvas(_ctx.canvas.width, _ctx.canvas.height, _ctx.canvas.unit) # use the main canvas's size, so WIDTH & HEIGHT don't change
+            tile.background = None
+            self._rollback = {attr:getattr(_ctx, attr) for attr in ['canvas', '_path', '_transform', '_transformmode']}
+            _ctx.canvas, _ctx._path, _ctx._transform = tile, None, Transform()
+        elif hasattr(self, '_rollback'):
+            # handle `fill(pat)` or `stroke(pat)`, caching _rollback state to be restored at the end of the block
+            param = next(iter(self._rollback))
+            statevar = {"fill":"_fillcolor", "stroke":"_strokecolor"}[param]
+            if getattr(_ctx, statevar) is not self._installed:
+                # reapply if the state has moved on
+                self._rollback = {param:getattr(_ctx, statevar)}
+                setattr(_ctx, statevar, self._installed)
+        else:
             badcontext = 'the with-statement can only be used with fill() and stroke(), not arbitrary colors'
             raise DeviceError(badcontext)
-        param = next(iter(self._rollback))
-        statevar = {"fill":"_fillcolor", "stroke":"_strokecolor"}[param]
-        if getattr(_ctx, statevar) is not self._installed:
-            # reapply if the state has moved on
-            self._rollback = {param:getattr(_ctx, statevar)}
-            setattr(_ctx, statevar, self._installed)
         return self
 
     def __exit__(self, type, value, tb):
-        for param, val in self._rollback.items():
-            statevar = {"fill":"_fillcolor", "stroke":"_strokecolor"}[param]
-            setattr(_ctx, statevar, val)
+        if self._image is None:
+            from .image import Snapshot
+            tile = _ctx.canvas
+            for attr, val in self._rollback.items():
+                setattr(_ctx, attr, val)
+            del self._rollback
+            if type is not None:
+                return
+
+            image = Snapshot(tile) # placed by the outer transform
+            image.transformmode = CORNER # at the tiling's origin
+
+            # if size is undefined, use the tile content's bounds
+            basis = tile.unit.basis
+            frame = image._canvas
+            width, height, x, y = self._placement
+            if width is None and height is None:
+                origin, size = frame._extent(frame.grobs) # in canvas units
+                (ox, oy), size = origin * basis, size * basis
+            else:
+                # map single dimensions to a square region
+                (ox, oy), size = (0, 0), Size((height if width is None else width) * basis, (width if height is None else height) * basis)
+            image.x = ox / basis if x is None else x
+            image.y = oy / basis if y is None else y
+
+            # a tile with nothing to show leaves the pattern empty
+            if frame.grobs and size.w and size.h:
+                self._image, self._size, self._origin = image, size, (ox, oy)
+        else:
+            # restore the _rollback state from before the `fill(pat)`/`stroke(pat)`
+            for param, val in self._rollback.items():
+                statevar = {"fill":"_fillcolor", "stroke":"_strokecolor"}[param]
+                setattr(_ctx, statevar, val)
 
     def copy(self):
         return Pattern(self)
 
 
-class Gradient(object):
+class Gradient:
     kwargs = ('steps', 'angle', 'center')
 
     def __init__(self, *colors, **kwargs):

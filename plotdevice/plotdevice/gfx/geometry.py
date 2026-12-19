@@ -48,9 +48,19 @@ def _hull(matrix, x0, y0, w0, h0):
     ys = [b * cx + d * cy + ty for cx, cy in corners]
     return (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
 
+def _finite(pt):
+    """Return `pt` as a Point, or raise an error if it has no usable coordinates"""
+    invalid = "Expected a finite point, not %r" % (pt,)
+    if pt is None:
+        raise DeviceError(invalid)
+    pt = Point(pt)
+    if not (math.isfinite(pt.x) and math.isfinite(pt.y)):
+        raise DeviceError(invalid)
+    return pt
+
 ### tuple-like objects for grid dimensions ###
 
-class Pair(object):
+class Pair:
     """Base class for Point & Size objects (with basic arithmetic support)"""
     __slots__ = '_a', '_b'
     __hash__ = None
@@ -73,9 +83,6 @@ class Pair(object):
             return all(a==b for a,b in zip(self, other))
         except:
             return False
-
-    def __ne__(self, other):
-        return not self.__eq__(other)
 
     def __abs__(self): return self.__class__(abs(self._a), abs(self._b))
     def __pos__(self): return self.__class__(self._a, self._b)
@@ -111,6 +118,8 @@ class Point(Pair):
         elif vals:
             try:
                 self.x, self.y = vals[0]
+            except DeviceError:
+                raise # preserve the initial explanation
             except:
                 baddims = 'Point requires a single coordinate pair'
                 raise DeviceError(baddims)
@@ -128,28 +137,29 @@ class Point(Pair):
     # lib.pathmatics methods (accept either x,y pairs or Point args)
 
     def angle(self, x=0, y=0):
-        if isinstance(x, Point):
-            x, y = iter(x)
+        if not numlike(x):
+            x, y = Point(x)
         theta = pathmatics.angle(self.x, self.y, x, y)
         basis={DEGREES:360.0, RADIANS:2*pi, PERCENT:1.0}
         return (theta*basis[_ctx._thetamode])/basis[DEGREES]
 
     def distance(self, x=0, y=0):
-        if isinstance(x, Point):
-            x, y = iter(x)
+        if not numlike(x):
+            x, y = Point(x)
         return pathmatics.distance(self.x, self.y, x, y)
 
     def reflect(self, *args, **kwargs):
         d = kwargs.get('d', 1.0)
-        a = kwargs.get('a', 180)
-        if isinstance(args[0], Point):
-            (x,y), opts = args[0], args[1:]
+        a = kwargs.get('a')
+        if not numlike(args[0]):
+            (x,y), opts = Point(args[0]), args[1:]
         else:
             (x,y), opts = args[:2], args[2:]
         if opts:
             d=opts[0]
         if opts[1:]:
             a=opts[1]
+        a = 180 if a is None else _ctx._angle(a, DEGREES) # default to a mirror-image unless an angle is provided
         return Point(pathmatics.reflect(self.x, self.y, x, y, d, a))
 
     def coordinates(self, distance, angle):
@@ -227,7 +237,7 @@ class Size(Pair):
     h = height = property(_get_h, _set_h)
 
 
-class Region(object):
+class Region:
     """Represents a rectangular region combining a Point and a Size (as `origin` and `size`)
 
     Syntax:
@@ -268,48 +278,13 @@ class Region(object):
         self._origin = Point()
         self._size = Size()
 
-        # process the positional args
-        self._parse(args)
-
-        # allow kwargs to override
-        for k,v in kwargs.items():
-            if k not in Region.opts:
-                badarg = 'Valid args for Region are %s (not %r)' % ("/".join(Region.opts), k)
-                raise DeviceError(badarg)
-            setattr(self, k[0], v)
-
-    def _parse(self, coords):
-        """Look for a Point and Size (or at least a Point and width-val) in an arg array
-
-        Any valid coordinates found in the `coords` will be merged into the object's current
-        measurements. If invalid syntax was used, raises a DeviceError"""
-
-        # return immediately if there's nothing to do or everything's prepared
-        if coords:
-            if isinstance(coords[0], (Region, NSRect)):
-                self.origin, self.size = coords[0]
-                return
-
-            # plain x/y or x/y/w numbers can only match one pattern
-            plain_numbers = len(coords) in (2, 3) and all(type(c) in (int, float) for c in coords)
-            if plain_numbers and len(coords) == 2:
-                self.origin = parse_coords(coords, [Point])
-                return
-            if plain_numbers and len(coords) == 3:
-                self.origin, self.width = parse_coords(coords, [Point,float])
-                return
-
-            # try to unpack a full rect or at least an origin from the args
-            try:
-                self.origin, self.size = parse_coords(coords, [Point,Size])
-            except Exception as e_orig:
-                try:
-                    self.origin, self.width = parse_coords(coords, [Point,float])
-                except:
-                    try:
-                        self.origin = parse_coords(coords, [Point])
-                    except:
-                        raise e_orig
+        # process the positional args and let kwargs override them
+        frame = parse_frame(args, kwargs)
+        if kwargs:
+            badarg = 'Valid args for Region are %s (not %r)' % ("/".join(Region.opts), next(iter(kwargs)))
+            raise DeviceError(badarg)
+        for attr, val in frame.items():
+            setattr(self, attr, val)
 
     @trim_zeroes
     def __repr__(self):
@@ -319,11 +294,11 @@ class Region(object):
 
     def __eq__(self, other):
         if other is None: return False
-        other = Region(other)
+        try:
+            other = Region(other)
+        except DeviceError:
+            return False
         return self.origin==other.origin and self.size==other.size
-
-    def __ne__(self, other):
-        return not self.__eq__(other)
 
     def __iter__(self):
         # allow for assignments like: (x,y), (w,h) = Region()
@@ -502,10 +477,44 @@ def parse_coords(coords, types):
         return objs[0]
     return objs
 
+def parse_frame(coords, kwargs=None):
+    """Unpacks the x, y, width, & height given in an *args tuple and any kwargs into a dict, omitting the rest"""
+    unset = object() # distinguish an omitted dimension from an explicit None
+    x = y = width = height = unset
+
+    # parse positional args
+    if len(coords) == 1 and isinstance(coords[0], NSRect):
+        coords = (Region(coords[0]),)
+    plain_numbers = len(coords) in (2, 3) and all(type(c) in (int, float) for c in coords)
+    if plain_numbers and len(coords) == 2:
+        x, y = parse_coords(coords, [Point])
+    elif plain_numbers and len(coords) == 3:
+        (x, y), width = parse_coords(coords, [Point,float])
+    elif coords:
+        try:
+            (x, y), (width, height) = parse_coords(coords, [Point,Size])
+        except DeviceError:
+            try:
+                (x, y), width = parse_coords(coords, [Point,float])
+            except DeviceError:
+                try:
+                    x, y = parse_coords(coords, [Point])
+                except DeviceError:
+                    invalid = "Expected an x/y point (and optional width/height) but got %r" % (coords,)
+                    raise DeviceError(invalid) from None
+
+    # keyword args override positional ones
+    if kwargs is not None:
+        x, y = kwargs.pop('x', x), kwargs.pop('y', y)
+        width = kwargs.pop('width', kwargs.pop('w', width))
+        height = kwargs.pop('height', kwargs.pop('h', height))
+    frame = dict(x=x, y=y, width=width, height=height)
+    return {k: v for k, v in frame.items() if v is not unset}
+
 
 ### Unit-conversions for canvas measurements ###
 
-class MagicNumber(object):
+class MagicNumber:
     # be a well-behaved pseudo-number (based on the float in self.value)
     def __int__(self): return int(self.value)
     def __float__(self): return float(self.value)
@@ -582,18 +591,23 @@ globals().update({u:Unit(u) for u in Unit._dpx})
 
 ### NSAffineTransform wrapper used for positioning Grobs in a Context ###
 
-class Transform(object):
+# cache the lookups for making non-autoreleased transforms
+NSAffineTransform.alloc().init() # invoke once so pyobjc 11 will be able to look up alloc+init successfully
+_alloc, _init = NSAffineTransform.alloc, NSAffineTransform.pyobjc_instanceMethods.init
+new_transform = lambda: _init(_alloc())
+
+class Transform:
 
     def __init__(self, transform=None):
         if transform is None:
-            transform = NSAffineTransform.transform()
+            transform = new_transform()
         elif isinstance(transform, Transform):
             transform = nscopy(transform._nsAffineTransform)
         elif isinstance(transform, NSAffineTransform):
             transform = nscopy(transform)
         elif isinstance(transform, (list, tuple, NSAffineTransformStruct)):
             struct = tuple(transform)
-            transform = NSAffineTransform.transform()
+            transform = new_transform()
             transform.setTransformStruct_(struct)
         else:
             wrongtype = "Don't know how to handle transform %s." % transform
@@ -674,11 +688,13 @@ class Transform(object):
         if 'percent' in units:
             degrees, radians = 0, tau*units['percent']
 
+        # positive angles run clockwise unless transform(ccw=True) flipped the polarity
+        turn = -1 if _ctx._ccw else 1
         xf = Transform()
         if degrees:
-            xf._nsAffineTransform.rotateByDegrees_(-degrees)
+            xf._nsAffineTransform.rotateByDegrees_(turn * degrees)
         else:
-            xf._nsAffineTransform.rotateByRadians_(-radians)
+            xf._nsAffineTransform.rotateByRadians_(turn * radians)
         if opt.get('rollback'):
             xf._rollback = {"_transform":self.copy()}
         self.prepend(xf)
@@ -768,6 +784,10 @@ class Transform(object):
             wrongtype = "Can only transform Beziers"
             raise DeviceError(wrongtype)
         path._pdpath = path._pdpath.transformed(tuple(self.matrix))
+        if path._fulcrum:
+            path._fulcrum = self.apply(path._fulcrum)
+        if path._anchor:
+            path._anchor = self.apply(path._anchor)
         return path
 
     def transformBezierPath(self, path):

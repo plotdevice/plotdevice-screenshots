@@ -16,7 +16,7 @@ _ctx = None
 __all__ = ("Family", "Font", "Stylesheet", )
 
 
-class Font(object):
+class Font:
     def __init__(self, *args, **kwargs):
 
         # handle the bootstrap case where we're initializing the ctx's font
@@ -230,7 +230,7 @@ class Font(object):
 LineLayout = namedtuple('Layout', ['align','leading','hyphenate','indent','margin','spacing'])
 class Layout(LineLayout):
     def __new__(cls, font):
-        self = super(Layout, cls).__new__(cls, *[getattr(font, k) for k in LineLayout._fields])
+        self = super().__new__(cls, *[getattr(font, k) for k in LineLayout._fields])
         return self
 
     def __enter__(self):
@@ -251,7 +251,7 @@ class Layout(LineLayout):
             raise DeviceError(unknown)
 
 
-class Family(object):
+class Family:
     def __init__(self, famname):
         if isinstance(famname, Font):
             famname = famname.family
@@ -336,11 +336,11 @@ class Family(object):
             if like:
                 nosuchzone = "Couldn't find any fonts matching %r with an encoding of %r" % (like, encoding)
             else:
-                nosuchzone = "Couldn't find any fonts with an encoding of %r, choose from: %r" % (encoding, regions.keys())
+                nosuchzone = "Couldn't find any fonts with an encoding of %r, choose from: %s" % (encoding, ', '.join(regions))
             raise DeviceError(nosuchzone)
 
 
-class Stylesheet(object):
+class Stylesheet:
     kwargs = StyleMixin.opts
 
     def __init__(self, styles=None):
@@ -356,6 +356,8 @@ class Stylesheet(object):
         return len(self._styles)
 
     def __getitem__(self, key):
+        if key is all:
+            return {name:dict(spec) for name, spec in self._styles.items()}
         item = self._styles.get(key)
         return dict(item) if item else None
 
@@ -369,7 +371,9 @@ class Stylesheet(object):
             raise DeviceError(badtype)
 
     def __delitem__(self, key):
-        if key in self._styles:
+        if key is all:
+            self._styles = {}
+        elif key in self._styles:
             self._styles = {k:v for k,v in self._styles.items() if k != key}
 
     def copy(self):
@@ -385,6 +389,9 @@ class Stylesheet(object):
         if not kwargs and any(a in (None,'inherit') for a in args[:1]):
             del self[name]
         elif args or kwargs:
+            if name is all:
+                unnamed = "stylesheet(all, ...) only takes None, to delete every style"
+                raise DeviceError(unnamed)
             spec = {}
             spec.update(self._styles.get( kwargs.get('style'), {} ))
             spec.update(fontspec(*args, **kwargs))

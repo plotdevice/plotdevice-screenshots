@@ -16,7 +16,7 @@ from plotdevice import DeviceError, free_threaded
 from ..util import _copy_attrs, autorelease
 from ..util.readers import get_http_session, last_modified
 from ..lib.io import MovieExportSession, ImageExportSession, HEVC, H264, PRORES
-from .geometry import Region, Size, Point, Transform, CENTER, IDENTITY, _pivot, _hull
+from .geometry import Region, Size, Point, Transform, CENTER, IDENTITY, parse_frame, _pivot, _hull, _finite
 from .atoms import TransformMixin, EffectsMixin, FrameMixin, Grob
 from .effects import Frob
 from .profiles import Output
@@ -25,12 +25,12 @@ from .. import gfx
 PDSVGImageRep = objc.lookUpClass('PDSVGImageRep')
 
 _ctx = None
-__all__ = ("Image", 'ImageWriter', 'HEVC', 'H264', 'PRORES')
+__all__ = ("Image", 'HEVC', 'H264', 'PRORES')
 
 ### The bitmap/vector image-container (a.k.a. NSImage proxy) ###
 
 class Image(EffectsMixin, TransformMixin, FrameMixin, Grob):
-    stateAttrs = ('_nsImage', '_tiles')
+    stateAttrs = ('_nsImage', '_tiles', '_center')
     opts = ('data', 'src', 'image')
 
     def __init__(self, *args, **kwargs):
@@ -43,9 +43,9 @@ class Image(EffectsMixin, TransformMixin, FrameMixin, Grob):
               If both are omitted default to full-size
 
         Optional keyword parameters:
-          - data: a stream of bytes of image data. If the data begins with the
-                  characters "base64," the remainder of the stream will be
-                  decoded before loading
+          - data: the bytes of an image file, or a string beginning with the
+                  characters "base64," whose remainder will be decoded
+                  before loading
           - alpha: the image opacity (0-1.0)
           - blend: a blend mode name
 
@@ -54,12 +54,12 @@ class Image(EffectsMixin, TransformMixin, FrameMixin, Grob):
            Image("foo.png", x, y, w, h)
            Image(<Image object>, x, y, height=h)
            Image(x, y, src='path-or-url')
-           Image(x, y, data='<raw bytes from an image file>')
+           Image(x, y, data=b'<raw bytes from an image file>')
            Image(x, y, data='base64,<b64-encoded bytes>')
            Image(canvas, x, y)
         """
         # let the mixins handle transforms & effects
-        super(Image, self).__init__(**kwargs)
+        super().__init__(**kwargs)
 
         # look for a path or Image as the first arg, or a `data` kwarg (plus `image` for compat)
         args = list(args)
@@ -88,26 +88,25 @@ class Image(EffectsMixin, TransformMixin, FrameMixin, Grob):
             undefined = "Image requires either a source (path/url/Image) or image data"
             raise DeviceError(undefined)
         self._tiles = getattr(src, '_tiles', {}) # pattern tiles by matrix & ink, shared with images made from this one
+        self._center = getattr(src, '_center', None) # a custom CENTER-mode origin, stored as an offset from x & y
 
         # set the bounds (in phases)
         if isinstance(src, Image):
             # if working from an existing Image, inherit its bounds as the default
             for attr in ['x','y','width','height']:
                 setattr(self, attr, getattr(src, attr))
-        if args:
-            # override defaults with positional bounds args (if any)
-            self._frame._parse(args)
-        if kwargs:
-            # finally, let keyword args override the inherited & positional bounds
-            for k,v in kwargs.items():
-                if k in FrameMixin.opts:
-                    setattr(self, k, v)
+        # override defaults with positional bounds args, then keyword args
+        self._place(parse_frame(args, kwargs))
+
+        # set a custom origin for CENTER-mode transforms
+        if kwargs.get('center') is not None:
+            self.center = kwargs['center']
 
     def copy(self):
         # pull all state from the original object (rather than inheriting from _ctx)
         clone = Image.__new__(Image)
         clone._nsImage = self._nsImage # never edited in place
-        clone._tiles = self._tiles
+        clone._tiles, clone._center = self._tiles, self._center
         clone._frame = self._frame.copy()
         clone._transform = self._transform.copy()
         clone._effects = self._effects.copy()
@@ -123,9 +122,12 @@ class Image(EffectsMixin, TransformMixin, FrameMixin, Grob):
         _cache = _ctx._imagecache
 
         if data is not None:
-            # convert the str into an NSData (possibly decoding along the way)
+            # convert the bytes into an NSData (possibly decoding along the way)
             if isinstance(data, str) and data.startswith('base64,'):
                 data = NSData.alloc().initWithBase64EncodedString_options_(data[7:], NSDataBase64DecodingIgnoreUnknownCharacters)
+            elif isinstance(data, str):
+                invalid = "Image data should be bytes or a string starting with 'base64,' (not an unencoded str)"
+                raise DeviceError(invalid)
             elif not isinstance(data, NSData):
                 data = NSData.dataWithBytes_length_(data, len(data))
             key, mtime, err_info = data.hash(), None, type(data)
@@ -142,8 +144,11 @@ class Image(EffectsMixin, TransformMixin, FrameMixin, Grob):
             if re.match(r'https?:', path):
                 # load from url
                 key = err_info = path
+                if path in _cache and path in _ctx._fetched:
+                    return _cache[path][0] # only fetch once per frame
                 resp = get_http_session().get(path)
                 mtime = last_modified(resp)
+                _ctx._fetched.add(path)
                 # return a cached image if possible...
                 if path in _cache and _cache[path][1] >= mtime:
                     return _cache[path][0]
@@ -269,6 +274,22 @@ class Image(EffectsMixin, TransformMixin, FrameMixin, Grob):
             factor = dim/src_dim
         return factor
 
+    def _place(self, frame):
+        # a lone width or height scales proportionally (by implictly setting the other to None)
+        if ('width' in frame) != ('height' in frame):
+            frame = {'width': None, 'height': None, **frame}
+        super()._place(frame)
+
+    def _get_center(self):
+        """The origin point for CENTER-mode transforms (set it to None to use the middle of the bounds rect)"""
+        if self._center is not None:
+            return Point(self.x, self.y) + self._center
+        (x, y), (w, h) = self.bounds
+        return Point(x + w / 2, y + h / 2)
+    def _set_center(self, pt):
+        self._center = None if pt is None else _finite(pt) - Point(self.x, self.y)
+    center = property(_get_center, _set_center)
+
     @property
     def _screen_matrix(self):
         """The matrix the image is drawn with.
@@ -285,8 +306,12 @@ class Image(EffectsMixin, TransformMixin, FrameMixin, Grob):
         matrix = tuple(self.transform.matrix)
         if self._transformmode == CENTER and matrix != IDENTITY:
             # apply the context's CTM at the image's center
-            w, h = self._to_px(self.size)
-            a, b, c, d, tx, ty = _pivot(matrix, w * factor / 2, h * factor / 2, dx, dy)
+            if self._center is None:
+                w, h = self._to_px(self.size)
+                cx, cy = w * factor / 2, h * factor / 2
+            else:
+                cx, cy = self._to_px(self._center)
+            a, b, c, d, tx, ty = _pivot(matrix, cx, cy, dx, dy)
         else:
             # in CORNER mode (or if untransformed) simply apply the CTM
             a, b, c, d, mx, my = matrix
@@ -414,12 +439,13 @@ class Snapshot(Image):
         super(Image, self).__init__(**kwargs)
         if isinstance(src, Snapshot):
             # inherit cached tiles as well as content
-            self._source, self._shadowed, self._tiles = src._source, src._shadowed, src._tiles
+            self._source, self._shadowed, self._tiles, self._center = src._source, src._shadowed, src._tiles, src._center
             for attr in ['x','y','width','height']:
                 setattr(self, attr, getattr(src, attr))
         else:
             self._source = src.commit() if hasattr(src, 'commit') else src # the canvas as it was plotted
             self._tiles = {} # CGColors containing pattern tiles (for using the snapshot as a fill/stroke/background)
+            self._center = None
 
             # check for nested grobs with shadows (which layer drawing doesn't automatically scale)
             nested, self._shadowed = list(self._source.grobs), False
@@ -430,15 +456,11 @@ class Snapshot(Image):
                 nested.extend(grob.contents if isinstance(grob, Frob) else ())
         self._canvas = self._source # the canvas in the colors of the frame it's eventually drawn in
 
-        if coords:
-            self._frame._parse(coords)
-        for k, v in kwargs.items():
-            if k in FrameMixin.opts:
-                setattr(self, k, v)
+        self._place(parse_frame(coords, kwargs))
 
     def copy(self):
         clone = Snapshot.__new__(Snapshot)
-        clone._canvas, clone._source, clone._shadowed, clone._tiles = self._canvas, self._source, self._shadowed, self._tiles
+        clone._canvas, clone._source, clone._shadowed, clone._tiles, clone._center = self._canvas, self._source, self._shadowed, self._tiles, self._center
         clone._frame = self._frame.copy()
         clone._transform = self._transform.copy()
         clone._effects = self._effects.copy()
@@ -518,7 +540,7 @@ class Snapshot(Image):
 import time
 re_padded = re.compile(r'{(\d+)}')
 
-class ExportRenderer(object):
+class ExportRenderer:
     """Renders an export's frames one at a time on a thread of its own"""
     def __init__(self):
         self._error = None
@@ -553,7 +575,7 @@ class ExportRenderer(object):
             except Exception as err:
                 self._failed, self._error = True, err
 
-class ImageWriter(object):
+class ImageWriter:
     def __init__(self, fname, format, **opts):
         self.fname = os.path.expanduser(fname)
         self.format = format

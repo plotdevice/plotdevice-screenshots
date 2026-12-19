@@ -7,7 +7,7 @@ import traceback
 from objc import super
 from time import time
 from ..lib.cocoa import *
-from plotdevice.gui.preferences import get_default, editor_info, dev_extras
+from plotdevice.gui.preferences import editor_info, dev_extras
 from plotdevice.gui import bundle_path, set_timeout
 
 __all__ = ['EditorView', 'OutputTextView']
@@ -22,7 +22,29 @@ def menu_index_of(menu, identifier):
             return i
     return -1
 
+# mapping from the tags in the nib's menu items to ace.js commandnames
+MENU_COMMANDS = [None, 'selectline', 'centerselection', 'splitIntoLines', 'addCursorAbove', 'addCursorBelow',
+                 'selectMoreAfter', 'selectMoreBefore', 'blockindent', 'blockoutdent', 'movelinesup',
+                 'movelinesdown', 'togglecomment', 'modifyNumberUp','modifyNumberDown']
+
+# key bindings that differ from the default mode (or None for no binding)
+MENU_SHORTCUTS = {
+    'sublime': {'addCursorAbove': 'ctrl-shift-up', 'addCursorBelow': 'ctrl-shift-down',
+                'selectMoreAfter': None, 'selectMoreBefore': None,
+                'movelinesup': 'ctrl-cmd-up', 'movelinesdown': 'ctrl-cmd-down',
+                'modifyNumberUp': 'alt-up', 'modifyNumberDown': 'alt-down'},
+    'vscode': {'splitIntoLines': None, 'selectMoreAfter': 'cmd-d'},
+    'emacs': {'modifyNumberUp': None, 'modifyNumberDown': None},
+}
+
+# prevent webkit's undo manager from interfering with ace's
+_no_undo = NSUndoManager.alloc().init()
+_no_undo.disableUndoRegistration()
+
 class DraggyWebView(WKWebView):
+    def undoManager(self):
+        return _no_undo
+
     def draggingEntered_(self, sender):
         pb = sender.draggingPasteboard()
         options = { NSPasteboardURLReadingFileURLsOnlyKey:True,
@@ -145,7 +167,7 @@ class EditorView(NSView):
         bgcolor = editor_info('colors')['background']
         bgcolor.setFill()
         NSRectFillUsingOperation(rect, NSCompositeCopy)
-        super(EditorView, self).drawRect_(rect)
+        super().drawRect_(rect)
 
     @objc.python_method
     def _refresh(self):
@@ -267,7 +289,7 @@ class EditorView(NSView):
         self.setNeedsDisplay_(True)
 
     def bindingsChanged(self, note=None):
-        self.js('editor.bindings', args(get_default('bindings')))
+        self.js('editor.bindings', args(editor_info('bindings')))
 
     def scrollerStyleChanged(self, note=None):
         self.js('editor.rescroll')
@@ -304,11 +326,7 @@ class EditorView(NSView):
 
     @IBAction
     def editorAction_(self, sender):
-        # map the tags in the nib's menu items to ace.js commandnames
-        cmds = [None, 'selectline', 'centerselection', 'splitIntoLines', 'addCursorAbove', 'addCursorBelow',
-                      'selectMoreAfter', 'selectMoreBefore', 'blockindent', 'blockoutdent', 'movelinesup',
-                      'movelinesdown', 'togglecomment', 'modifyNumberUp','modifyNumberDown']
-        self.js('editor.exec', args(cmds[sender.tag()]))
+        self.js('editor.exec', args(MENU_COMMANDS[sender.tag()]))
 
     @IBAction
     def jumpToLine_(self, sender):
@@ -560,7 +578,7 @@ class OutputTextView(NSTextView):
         # first responder. the `solution' here is to monitor the find bar's field
         # editor and notice when it is detached from the view hierarchy. it then
         # re-sets itself as first responder
-        super(OutputTextView, self).performFindPanelAction_(sender)
+        super().performFindPanelAction_(sender)
         if self._findTimer:
             self._findTimer.invalidate()
         self._findEditor = self.window().firstResponder().superview().superview()

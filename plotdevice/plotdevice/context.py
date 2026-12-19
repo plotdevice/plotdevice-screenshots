@@ -8,12 +8,12 @@ from .lib.cocoa import *
 from .lib import pathmatics
 from .lib.io import MovieExportSession, HEVC, PRORES
 from .util import _copy_attr, _copy_attrs, _flatten, numlike
-from .gfx.geometry import Dimension, IDENTITY, parse_coords
+from .gfx.geometry import Dimension, IDENTITY, parse_coords, parse_frame
 from .gfx.typography import Layout
 from .gfx import *
-from .gfx.colors import _canonical
+from .gfx.colors import _canonical, Tilings
 from .gfx.profiles import Output
-from .gfx.image import Snapshot
+from .gfx.image import Snapshot, ImageWriter
 from .gfx.canvas import Canvas
 from . import gfx, lib, util, Halted, DeviceError
 
@@ -24,8 +24,8 @@ PenStyle = namedtuple('PenStyle', ['nib', 'cap', 'join', 'dash'])
 GridUnits = namedtuple('GridUnits', ['unit', 'dpx', 'to_px', 'from_px'])
 
 ### NSGraphicsContext wrapper (whose methods are the business-end of the user-facing API) ###
-class Context(object):
-    _state_vars = '_output', '_colormode', '_colorrange', '_colorspace', '_fillcolor', '_strokecolor', '_penstyle', '_font', '_effects', '_path', '_autoclosepath', '_grid', '_transform', '_transformmode', '_thetamode', '_transformstack', '_params', '_vars'
+class Context:
+    _state_vars = '_output', '_colormode', '_colorrange', '_colorspace', '_fillcolor', '_strokecolor', '_penstyle', '_font', '_effects', '_path', '_autoclosepath', '_autoplot', '_grid', '_transform', '_transformmode', '_ccw', '_thetamode', '_transformstack', '_params', '_vars'
 
     def __init__(self, canvas=None, ns=None):
         """Initializes the context.
@@ -37,6 +37,7 @@ class Context(object):
         self.canvas._ctx = self
         self._ns = {} if ns is None else ns
         self._imagecache = {}
+        self._tilecache = Tilings() # bitmap pattern renders
         self._statestack = []
         self._vars = []
         self._params = OrderedDict()
@@ -72,6 +73,9 @@ class Context(object):
         # default output colorspace
         self._output = Output.working(RGB)
 
+        # start with an empty set of text styles
+        self._stylesheet = Stylesheet()
+
     def _resetContext(self):
         """Do a thorough reset of all the state variables"""
         self._activate()
@@ -89,13 +93,13 @@ class Context(object):
         # transformation state
         self._transform = Transform()
         self._transformmode = CENTER
+        self._ccw = False # whether rotate() runs counterclockwise (as it did in 1.0 & NodeBox)
         self._thetamode = DEGREES
 
         # compositing effects (blend, alpha, and shadow)
         self._effects = Effect()
 
-        # type styles
-        self._stylesheet = Stylesheet()
+        # typography
         self._font = Font(None)
 
         # bezier construction internals
@@ -107,11 +111,16 @@ class Context(object):
         # (this is reset with every invocation but only checked after the full-module eval)
         self._vars = OrderedDict()
 
+        # urls requested since the last reset
+        self._fetched = set()
+
         # legacy internals
         self._transformstack = [] # only used by push/pop
 
     def _saveContext(self):
         cached = [_copy_attr(getattr(self, v)) for v in Context._state_vars]
+        c = self.canvas
+        cached.append((c.width, c.height, c.unit, c.background, c._grobs, c._container, c._stack))
         self._statestack.insert(0, cached)
         self.clear()
 
@@ -123,7 +132,8 @@ class Context(object):
 
         for attr, val in zip(Context._state_vars, cached):
             setattr(self, attr, val)
-        self.canvas.unit = self._grid.unit
+        c = self.canvas
+        c.width, c.height, c.unit, c.background, c._grobs, c._container, c._stack = cached[-1]
 
     def ximport(self, libName):
         lib = __import__(libName)
@@ -139,7 +149,8 @@ class Context(object):
         The canvas defaults to 512x512 pixels, but this can be changed by calling
         size() as the first drawing-related command in your script. In addition to
         the `width` and `height` args, you can provide an optional `unit`. Use one
-        of the constants: px, pica, inch, cm, or mm.
+        of the constants: px, pica, inch, cm, or mm. A single dimension makes the
+        canvas square.
 
         Setting the canvas unit affects all subsequent drawing commands too. For
         instance, the following will create a 1" x 1" square in the top-left corner
@@ -147,7 +158,9 @@ class Context(object):
             size(8.5, 11, inch)
             rect(0,0,1,1)
         """
-        if not (width is None or height is None):
+        if width is None or height is None:
+            width = height = height if width is None else width # map single dimensions to a square canvas
+        if width is not None:
             self.canvas.width = width
             self.canvas.height = height
         if unit is not None:
@@ -218,25 +231,34 @@ class Context(object):
 
     ### Bezier Path Commands ###
 
-    def bezier(self, x=None, y=None, **kwargs):
+    def bezier(self, path=None, *coords, **kwargs):
         """Create and plot a new bezier path."""
         draw = self._should_plot(kwargs)
         try: # accept a Point as the first arg
-            x, y = parse_coords([x], [Point])
+            start = parse_coords([path], [Point])
         except:
-            pass
+            start = None
 
-        Bezier.validate(kwargs)
-        if isinstance(x, (list, tuple, Bezier)):
+        if start is None and isinstance(path, (list, tuple, Bezier)):
             # if the first arg is an iterable of point tuples or an existing Bezier, apply
             # the `close` kwarg immediately since the path is already fully-specified
-            pth = Bezier(path=x, **kwargs)
+            frame = parse_frame(coords, kwargs)
+            Bezier.validate(kwargs)
+            pth = Bezier(path, **frame, **kwargs)
             pth._autoclose()
         else:
             # otherwise start a new path with the presumption that it will be populated
             # in a `with` block or by adding points manually. begins with a moveto
             # element if an x,y coord was provided and relies on Bezier's __enter__
             # method to update self._path if appropriate
+            if len(coords) > 1:
+                sizeless = "bezier() can only resize an existing path or list of points"
+                raise DeviceError(sizeless)
+            if start is None:
+                x, y = kwargs.pop('x', path), kwargs.pop('y', coords[0] if coords else None)
+            else:
+                x, y = start
+            Bezier.validate(kwargs)
             pth = Bezier(**kwargs)
             if numlike(x) and numlike(y):
                 pth.moveto(x,y)
@@ -257,14 +279,19 @@ class Context(object):
         if self._path is not None:
             # if a bezier is being built in a `with` block, add curves to it, but
             # ignore kwargs since the parent bezier's styles apply to all lines drawn
+            starts = not len(self._path)
             matrix = p._screen_matrix
             if matrix == IDENTITY:
                 self._path._pdpath.add(p._pdpath)
             else:
                 a, b, c, d, tx, ty = matrix
                 dpx = p._grid.dpx # scale the matrix to canvas units rather than px
-                self._path._pdpath.add(p._pdpath, (a, b, c, d, tx / dpx, ty / dpx))
-            self._path._fulcrum = None
+                placed = (a, b, c, d, tx / dpx, ty / dpx)
+                self._path._pdpath.add(p._pdpath, placed)
+                if starts:
+                    p = Transform(placed).apply(p) # so its anchor moves with it
+            if starts:
+                self._path._anchor = p._anchor # placed like the shape that starts it
         elif draw:
             # if this is a one-off primitive, draw it depending on the kwargs & state
             p.draw()
@@ -559,7 +586,7 @@ class Context(object):
         except IndexError as e:
             raise DeviceError("pop: too many pops!")
 
-    def transform(self, mode=None, matrix=None):
+    def transform(self, mode=None, matrix=None, *, ccw=None):
         """Change the transform mode or begin a `with`-statement-scoped set of transformations
 
         Transformation Modes
@@ -570,8 +597,8 @@ class Context(object):
             to commands like scale() or rotate()
 
         By default these transformations are applied relative to the centermost point of the
-        object (based on its x/y/w/h). This is convenient since it prevents scaling and rotation
-        from changing the location of the object.
+        object (a path's `center`, which can be moved). This is convenient since it prevents
+        scaling and rotation from changing the location of the object.
 
         If you prefer to apply transformations relative to the canvas's upper-left corner, use:
             transform(CORNER)
@@ -596,6 +623,12 @@ class Context(object):
         When used as part of a `with` statement, the transform() command will ensure the
         mode and transformations applied during the indented code-block are reverted to their
         previous state once the block completes.
+
+        Rotation Direction
+
+        Positive angles passed to rotate() turn clockwise. Scripts written for PlotDevice 1.0,
+        where they turned the other way, can restore that behavior with:
+            transform(ccw=True)
         """
         if matrix is None and isinstance(mode, (list, tuple, NSAffineTransformStruct)):
             mode, matrix = None, mode
@@ -605,10 +638,14 @@ class Context(object):
             raise DeviceError(badmode)
 
         rollback = {"_transformmode":self._transformmode,
-                    "_transform":self._transform.copy()}
+                    "_transform":self._transform.copy(),
+                    "_ccw":self._ccw}
 
         if mode:
             self._transformmode = mode
+
+        if ccw is not None:
+            self._ccw = bool(ccw)
 
         if matrix:
             self._transform = Transform(matrix)
@@ -650,7 +687,8 @@ class Context(object):
         """Rotate subsequent drawing operations
 
         Positional arg:
-          `theta` is an angle in the canvas's current geometry() unit (degress by default)
+          `theta` is an angle in the canvas's current geometry() unit (degress by default).
+          Positive angles turn clockwise, or counterclockwise after transform(ccw=True)
 
         Keyword args:
           the angle can be specified units other than the geometry-default by using a
@@ -842,24 +880,11 @@ class Context(object):
             return clr
         return self._strokecolor
 
-    @contextmanager
-    def pattern(self, width, height):
-        """Draw a tile in a `with` block and return it as a Pattern for fill(), stroke(), or background()"""
-        tile = Canvas(self.canvas.width, self.canvas.height, self.canvas.unit) # use the main canvas's size, so WIDTH & HEIGHT don't change
-        tile.background = None
-        swatch = Pattern.__new__(Pattern) # filled in once the tile is drawn
-
-        # draw into the tile in its own coordinates, keeping the rest of the graphics state
-        rollback = dict(canvas=self.canvas, _path=self._path, _transform=self._transform, _transformmode=self._transformmode)
-        self.canvas, self._path, self._transform = tile, None, Transform()
-        try:
-            yield swatch
-        finally:
-            for attr, val in rollback.items():
-                setattr(self, attr, val)
-        swatch._image = Snapshot(tile) # placed by the outer transform
-        swatch._image.transformmode = CORNER # at the tiling's origin
-        swatch._transform, swatch._size = Transform(), Size(width * tile.unit.basis, height * tile.unit.basis)
+    def pattern(self, *args, width=None, height=None, x=None, y=None):
+        """Make a Pattern from a file, Image, or Bezier (or draw its tile in a `with` block)"""
+        if args and not numlike(args[0]):
+            return Pattern(*args, width=width, height=height, x=x, y=y)
+        return Pattern(None, *args, width=width, height=height, x=x, y=y)
 
     def _color_arg(self, args, kwargs=None, for_command=None):
         # the Pattern, Gradient, or Color a background(), fill(), or stroke() call describes
@@ -876,6 +901,8 @@ class Context(object):
             if not alone:
                 badimage = "%s() takes an image as its only argument" % for_command
                 raise DeviceError(badimage)
+            if isinstance(src, Pattern) and src._image is None:
+                return Color(None) # an empty pattern has nothing to tile
             if is_image:
                 self.canvas.clear(src) # remove the image drawn as a side effect by `image(pth)`
             return Pattern(src) # make sure each use of a Pattern gets its own rollback
@@ -1264,9 +1291,15 @@ class Context(object):
         stylesheet("stylename", None)
            To delete a style, pass None along with the style name
 
+        stylesheet(all, None)
+           To delete every style, pass `all` instead of a specific name
+
         stylesheet("stylename")
             When called with a style name and no other arguments, returns a dictionary with the
             specification for the style (or None if it doesn't exist).
+
+        stylesheet(all)
+            Returns a dictionary of every style's specification, with the style names as its keys
 
         stylesheet()
             With no arguments, returns the context's Stylesheet object for you to monkey with directly.
@@ -1440,7 +1473,7 @@ class Context(object):
         return img
 
     def imagesize(self, path, data=None):
-        """Legacy command. Equivalent to: measure(file(path))"""
+        """Legacy command. Equivalent to: measure(image=path)"""
         img = Image(path, data=data)
         return img.size
 
@@ -1507,28 +1540,15 @@ class Context(object):
         # make additional modifications on that instance
         grob = obj if kwargs.pop('live', False) else obj.copy()
 
-        # if there are any positional args following the grob, assign a new x/y (and possibly w/h)
-        plain_numbers = len(coords) in (2, 3) and all(type(c) in (int, float) for c in coords)
-        if plain_numbers and len(coords) == 2:
-            grob.x, grob.y = parse_coords(coords, [Point])
-        elif plain_numbers and len(coords) == 3:
-            (grob.x, grob.y), grob.width = parse_coords(coords, [Point,float])
-        elif coords:
-            try:
-                (grob.x, grob.y), (grob.width, grob.height) = parse_coords(coords, [Point,Size])
-            except:
-                try:
-                    (grob.x, grob.y), grob.width = parse_coords(coords, [Point,float])
-                except:
-                    grob.x, grob.y = parse_coords(coords, [Point])
+        # extract text()'s style args from kwargs so parse_frame() doesn't reject a font `width`
+        textstyle = Text._style_args(kwargs) if isinstance(grob, Text) else {}
+
+        # move & resize the grob to the x/y (and possibly w/h) in its args or kwargs
+        grob._place(parse_frame(coords, kwargs))
 
         # for any valid kwargs, assign the value to the attr of the same name
         grob.__class__.validate(kwargs)
-        for arg_key, arg_val in kwargs.items():
-            if not hasattr(grob, arg_key):
-                badattr = "Unknown property '%s' for object of class %r"%(arg_key, grob.__class__.__name__)
-                raise DeviceError(badattr)
-            setattr(grob, arg_key, _copy_attr(arg_val))
+        grob.update({**kwargs, **textstyle})
 
         grob.draw() # add to canvas
         return grob # return the newly-drawn copy (or `live` grob reference)
@@ -1553,7 +1573,7 @@ class Context(object):
         else:
             self.canvas.clear(*grobs)
 
-    def export(self, fname, zoom=1.0, fps=None, loop=None, bitrate=None, codec=HEVC, *, colors=None, cmyk=None):
+    def export(self, fname, zoom=None, fps=None, loop=None, bitrate=None, codec=HEVC, *, colors=None, cmyk=None):
         """Write single images or manage batch exports for animations.
 
         To write the canvas's current contents to a file, simply call export("~/somefile.png")
@@ -1649,13 +1669,13 @@ class Context(object):
         return self._thetamode
 
     def measure(self, obj=None, width=None, height=None, **kwargs):
-        """Returns a Size tuple for graphics objects, strings, or file objects
+        """Returns a Size tuple for graphics objects, strings, or image files
 
         When called with a string, the size will reflect the current font() settings
         and will layout the text using the optional `width` and `height` arguments.
 
-        If `obj` if a file() object, PlotDevice will treat it as an image file and
-        return its pixel dimensions.
+        If called with an `image` keyword argument, PlotDevice will treat it as the
+        path to an image file and return its pixel dimensions.
         """
         if isinstance(obj, str):
             obj = Text(obj, 0, 0, width, height, **kwargs)
@@ -1669,7 +1689,7 @@ class Context(object):
         elif isinstance(obj, Canvas):
             return obj.size
         else:
-            badtype = "measure() can only handle Text, Images, Beziers, and file() objects (got %s)"%type(obj)
+            badtype = "measure() can only handle strings, Text, Images, and Beziers (got %s)"%type(obj)
             raise DeviceError(badtype)
 
     ### Variables ###
@@ -1684,7 +1704,7 @@ class Context(object):
             self._ns[v.name] = v.value
 
 
-class PlotContext(object):
+class PlotContext:
     """Performs the setup/cleanup for a `with pen()/stroke()/fill()/color(mode,range)` block"""
     _statevars = dict(pen='_penstyle', stroke='_strokecolor', fill='_fillcolor',
                       mode='_colormode', range='_colorrange', space='_colorspace', auto='_autoplot')

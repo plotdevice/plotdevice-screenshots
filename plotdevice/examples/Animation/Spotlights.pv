@@ -1,0 +1,34 @@
+from math import sin, cos
+
+size(420, 560)
+speed(60)
+
+# the number of discrete spotlights to draw
+SPOTLIGHTS = 4
+
+def draw():
+    background(0.12, 0.13, 0.18)
+
+    # build up a path with multiple circles in drifting locations
+    with bezier() as holes:
+        for i in range(SPOTLIGHTS):
+            arc(
+                WIDTH/2 + WIDTH/2 * sin(FRAME / (40.0 + i*10)),
+                HEIGHT/2 + HEIGHT/2 * cos(FRAME / (50.0 + i*10)),
+                80, plot=False
+            )
+
+    # everything *outside* the moving hole gets the stripes
+    with mask(holes):
+        stroke(0.95, 0.8, 0.3)
+        pen(3)
+        for i in range(-560, 420, 24):
+            line(i + (FRAME * 2) % 24, 0, i + 560 + (FRAME * 2) % 24, 560)
+    
+    with clip(holes):
+        nostroke()
+        fill(0.4, 0.75, 0.9)
+        for gx in range(0, 420, 30):
+            for gy in range(0, 560, 30):
+                arc(gx + (FRAME % 30), gy, 4)
+    

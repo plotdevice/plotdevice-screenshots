@@ -3,7 +3,7 @@ import os, sys, re
 from operator import attrgetter
 
 # files & io
-from io import open, StringIO, BytesIO
+from io import StringIO, BytesIO
 from os.path import abspath, dirname, exists, join, splitext, expanduser
 from plotdevice import DeviceError, INTERNAL
 
@@ -15,6 +15,7 @@ from codecs import iterencode, iterdecode
 from xml.parsers import expat
 
 # http
+from datetime import timedelta
 from urllib.parse import urlparse
 from Foundation import NSDateFormatter, NSLocale, NSTimeZone, NSDate
 
@@ -26,7 +27,7 @@ escapes = [('break','0C'), ('indent', '09'), ('flush', '08')]
 doctype = '<!DOCTYPE plod [ %s ]>' % "".join(['<!ENTITY %s "&#xE0%s;" >'%e for e in escapes])
 HEAD = "%s<%s>" % (doctype, INTERNAL)
 TAIL = "</%s>" % INTERNAL
-class XMLParser(object):
+class XMLParser:
     _log = 0
 
     def __init__(self, txt, offset=0):
@@ -109,7 +110,7 @@ class XMLParser(object):
         if not self._log: return
         if indent<0: self._log-=1
         msg = ('  '*self._log)+(s if s.startswith('<') else repr(s)[1:])
-        print((msg.encode('utf-8')))
+        print(msg)
         if indent>0: self._log+=1
 
     def _enter(self, name, attrs):
@@ -138,7 +139,7 @@ class XMLParser(object):
         # hang onto line-ending self-closed tags so they can be applied to the next '\n' in _chars
         if node.start==node.end:
             at = self._expat.CurrentByteIndex
-            if self._xml[at-2:at]=='/>' and self._xml[at:at+1]=="\n":
+            if self._xml[at-2:at]==b'/>' and self._xml[at:at+1]==b"\n":
                 node = replace(node, end=node.start+1)
                 self._crlf = node
 
@@ -165,7 +166,7 @@ def csv_dict(file_obj, dialect=csv.excel, cols=None, dict=dict, **kwargs):
         if not cols:
           cols = row
           continue
-        yield dict(list(zip(cols,row)))
+        yield dict(zip(cols,row))
 
 def csv_tuple(file_obj, dialect=csv.excel, cols=None, **kwargs):
     spaced = lambda a: [s.strip().replace(' ', '_') for s in a] if a else a
@@ -180,7 +181,7 @@ def csv_tuple(file_obj, dialect=csv.excel, cols=None, **kwargs):
             cols = spaced(row)
             Row = make_dataclass('Row', cols)
             continue
-        yield Row(**dict(list(zip(cols, row))))
+        yield Row(**dict(zip(cols, row)))
 
 def csv_dialect(fd):
     snippet = fd.read(1024)
@@ -197,17 +198,12 @@ def get_http_session():
     global HTTP
     if HTTP is None:
         try:
-            from cachecontrol import CacheControl
-            from cachecontrol.caches import FileCache
-            from cachecontrol.heuristics import LastModified
-            import requests
-            
+            from requests_cache import CachedSession
+
             cache_dir = join(expanduser('~'), 'Library/Caches/PlotDevice')
-            HTTP = CacheControl(requests.Session(), 
-                              cache=FileCache(cache_dir), 
-                              heuristic=LastModified())
+            HTTP = CachedSession(cache_dir, backend='filesystem', cache_control=True, expire_after=timedelta(days=1))
         except ImportError as e:
-            raise ImportError("HTTP dependencies not available. Install with: pip install requests cachecontrol[filecache]") from e
+            raise ImportError("HTTP dependencies not available. Install with: pip install requests requests-cache") from e
     return HTTP
 
 def binaryish(content, format):
@@ -303,4 +299,3 @@ def read(pth, format=None, encoding=None, cols=None, **kwargs):
         return list(csv_rows(fd, dialect=dialect))
     else:
         return fd.read()
-

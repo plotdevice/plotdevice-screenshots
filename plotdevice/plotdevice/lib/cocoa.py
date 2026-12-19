@@ -21,8 +21,9 @@ from Quartz import CALayer, CGAffineTransformConcat, CGAffineTransformInvert, CG
                    CGContextSetPatternPhase, CGContextSetRenderingIntent, CGContextSetShadowWithColor, \
                    CGContextSetStrokeColorWithColor, \
                    CGContextTranslateCTM, CGDataConsumerCreateWithCFData, CGImageCreateCopyWithColorSpace, \
-                   CGImageDestinationAddImage, CGImageDestinationCreateWithData, CGImageDestinationFinalize, \
-                   CGImageDestinationSetProperties, CGImageGetBitsPerComponent, CGImageGetBitsPerPixel, \
+                   CGImageCreateWithImageInRect, CGImageDestinationAddImage, CGImageDestinationCreateWithData, \
+                   CGImageDestinationFinalize, CGImageDestinationSetProperties, CGImageGetBitsPerComponent, \
+                   CGImageGetBitsPerPixel, \
                    CGImageGetBytesPerRow, CGImageGetColorSpace, CGImageGetDataProvider, CGImageGetHeight, \
                    CGImageGetWidth, CGImageMaskCreate, CGLayerCreateWithContext, CGLayerGetContext, \
                    CGPathAddCurveToPoint, CGPathAddLineToPoint, CGPathCloseSubpath, CGPathCreateCopy, \
@@ -39,8 +40,8 @@ from Quartz import CALayer, CGAffineTransformConcat, CGAffineTransformInvert, CG
                    kCGBlendModeScreen, kCGBlendModeSoftLight, kCGBlendModeSourceAtop, kCGBlendModeSourceIn, \
                    kCGBlendModeSourceOut, kCGBlendModeXOR, kCGColorSpaceDisplayP3, kCGColorSpaceExtendedDisplayP3, \
                    kCGColorSpaceExtendedSRGB, kCGColorSpaceGenericCMYK, kCGColorSpaceModelCMYK, \
-                   kCGColorSpaceModelRGB, kCGColorSpaceSRGB, kCGImageAlphaNone, \
-                   kCGImageAlphaNoneSkipFirst, kCGImageAlphaNoneSkipLast, kCGImageAlphaPremultipliedFirst, \
+                   kCGColorSpaceModelRGB, kCGColorSpaceSRGB, kCGImageAlphaNone, kCGImageAlphaNoneSkipFirst, \
+                   kCGImageAlphaNoneSkipLast, kCGImageAlphaOnly, kCGImageAlphaPremultipliedFirst, \
                    kCGImageAlphaPremultipliedLast, kCGImageDestinationLossyCompressionQuality, \
                    kCGImagePropertyDPIHeight, kCGImagePropertyDPIWidth, kCGInterpolationHigh, kCGLineCapButt, \
                    kCGLineCapRound, kCGLineCapSquare, kCGLineJoinBevel, kCGLineJoinMiter, kCGLineJoinRound, \
@@ -55,14 +56,14 @@ from AppKit import NSAlert, NSAlternateKeyMask, NSApp, NSAppearance, NSAppearanc
                    NSBitmapImageRep, NSBorderlessWindowMask, NSButton, NSCenterTextAlignment, NSChangeAutosaved, \
                    NSChangeCleared, NSChangeDone, NSChangeReadOtherContents, NSChangeRedone, NSChangeUndone, \
                    NSClipView, NSClosePathBezierPathElement, NSColor, NSColorSpace, NSCommandKeyMask, \
-                   NSCompositeCopy, NSCompositeSourceOver, NSContentsCellMask, NSCriticalAlertStyle, NSCursor, \
+                   NSCompositeCopy, NSCompositeSourceOver, NSContentsCellMask, NSControlKeyMask, NSCriticalAlertStyle, NSCursor, \
                    NSCurveToBezierPathElement, NSDeviceCMYKColorSpace, NSDeviceIndependentModifierFlagsMask, \
-                   NSDeviceRGBColorSpace, NSDocument, NSDocumentController, NSDragOperationCopy, NSEventTypeKeyDown, \
+                   NSDeviceRGBColorSpace, NSDocument, NSDocumentController, NSDownArrowFunctionKey, NSDragOperationCopy, NSEventTypeKeyDown, \
                    NSFindPboard, NSFixedPitchFontMask, NSFocusRingTypeExterior, NSFont, NSFontDescriptor, NSFontFaceAttribute, \
                    NSFontManager, NSForegroundColorAttributeName, NSGIFFileType, NSGraphicsContext, \
-                   NSGraphiteControlTint, NSImage, NSImageCacheNever, NSImageCompressionFactor, \
+                   NSGraphiteControlTint, NSHTMLTextDocumentType, NSImage, NSImageCacheNever, NSImageCompressionFactor, \
                    NSImageInterpolationHigh, NSItalicFontMask, NSJPEGFileType, NSJustifiedTextAlignment, \
-                   NSKernAttributeName, NSKeyValueObservingOptionNew, NSLayoutConstraint, NSLayoutManager, \
+                   NSKernAttributeName, NSKeyValueObservingOptionNew, NSLayoutConstraint, NSLayoutManager, NSLeftArrowFunctionKey, \
                    NSLeftTextAlignment, NSLineBreakByWordWrapping, NSLineToBezierPathElement, NSLinkAttributeName, \
                    NSMenu, NSMenuDidAddItemNotification, NSMenuDidBeginTrackingNotification, NSMenuItem, \
                    NSMiniControlSize, NSMoveToBezierPathElement, NSMutableParagraphStyle, NSNib, \
@@ -70,18 +71,18 @@ from AppKit import NSAlert, NSAlternateKeyMask, NSApp, NSAppearance, NSAppearanc
                    NSPasteboardTypeTIFF, NSPasteboardURLReadingContentsConformToTypesKey, \
                    NSPasteboardURLReadingFileURLsOnlyKey, NSPDFImageRep, NSPNGFileType, \
                    NSPreferredScrollerStyleDidChangeNotification, NSPrintOperation, \
-                   NSRectFill, NSRectFillUsingOperation, NSResponder, NSRightTextAlignment, NSSavePanel, NSScreen, \
+                   NSRectFill, NSRectFillUsingOperation, NSResponder, NSRightArrowFunctionKey, NSRightTextAlignment, NSRTFTextDocumentType, NSSavePanel, NSScreen, \
                    NSScrollElasticityAllowed, NSScrollElasticityNone, NSScrollViewDidEndLiveMagnifyNotification, \
-                   NSScrollViewWillStartLiveMagnifyNotification, NSShadow, NSSlider, NSSmallControlSize, \
+                   NSScrollViewWillStartLiveMagnifyNotification, NSShadow, NSShiftKeyMask, NSSlider, NSSmallControlSize, \
                    NSSplitView, NSStringPboardType, NSSwitch, NSTerminateLater, NSTerminateNow, NSTextContainer, \
                    NSTextField, NSTextFinder, NSTextStorage, NSTextView, NSTIFFFileType, NSToolbarItem, \
                    NSTrackingActiveInActiveApp, NSTrackingActiveInKeyWindow, NSTrackingArea, \
                    NSTrackingMouseEnteredAndExited, NSTrackingMouseMoved, NSUnboldFontMask, NSUnionRect, \
-                   NSUnitalicFontMask, NSView, NSViewBoundsDidChangeNotification, NSViewFrameDidChangeNotification, \
+                   NSUnitalicFontMask, NSUpArrowFunctionKey, NSView, NSViewBoundsDidChangeNotification, NSViewFrameDidChangeNotification, \
                    NSViewMinXMargin, NSViewWidthSizable, NSVisualEffectMaterialPopover, \
                    NSVisualEffectMaterialTitlebar, NSVisualEffectMaterialUnderWindowBackground, NSVisualEffectView, \
                    NSWindow, NSWindowBackingLocationVideoMemory, NSWindowController, \
-                   NSWindowStyleMaskFullSizeContentView, NSWindowTabbingModeAutomatic, NSWindowTabbingModePreferred, \
+                   NSWindowStyleMaskFullScreen, NSWindowStyleMaskFullSizeContentView, NSWindowTabbingModeAutomatic, NSWindowTabbingModePreferred, \
                    NSWorkspace
 from Foundation import CIAffineTransform, CIColorMatrix, CIContext, CIFilter, CIImage, CIVector, Foundation, NO, \
                        NSAffineTransform, NSAffineTransformStruct, NSArray, NSAttributedString, NSAutoreleasePool, \
@@ -92,8 +93,8 @@ from Foundation import CIAffineTransform, CIColorMatrix, CIContext, CIFilter, CI
                        NSNotFound, NSNotificationCenter, NSNull, NSObject, NSOffsetRect, NSOperationQueue, NSPoint, \
                        NSPointInRect, NSProcessInfo, NSRect, NSRectFromString, NSSelectorFromString, NSSize, \
                        NSString, \
-                       NSStringFromRect, NSTimer, NSTimeZone, NSURL, NSUserDefaults, NSUTF8StringEncoding, NSWidth, \
-                       NSZeroRect
+                       NSStringFromRect, NSTimer, NSTimeZone, NSURL, NSURLContentModificationDateKey, NSUndoManager, \
+                       NSUserDefaults, NSUTF8StringEncoding, NSWidth, NSZeroRect
 from WebKit import WKUserScript, WKUserScriptInjectionTimeAtDocumentStart, WKWebView, WKWebViewConfiguration
 from ColorSync import ColorSyncProfileCreate, ColorSyncProfileCreateWithName, ColorSyncTransformConvert, \
                       ColorSyncTransformCreate, kColorSync32BitFloat, kColorSyncAlphaNone, \

@@ -8,16 +8,16 @@ import csv
 from contextlib import contextmanager
 from functools import cmp_to_key, reduce
 from collections import OrderedDict, defaultdict
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from os.path import abspath, dirname, exists, join, splitext
-from random import choice, shuffle
+from random import choice as _choice, shuffle
 
 from Foundation import NSAutoreleasePool
 from AppKit import NSBundle
 from plotdevice import DeviceError
 from .readers import read, XMLParser, Element
 
-__all__ = ('grid', 'random', 'shuffled', 'choice', 'ordered', 'order', 'files', 'read', 'autotext', '_copy_attr', '_copy_attrs', 'odict', 'ddict', 'adict')
+__all__ = ('grid', 'random', 'shuffled', 'choice', 'ordered', 'order', 'files', 'read', 'autotext', 'odict', 'ddict', 'adict')
 
 ### Utilities ###
 
@@ -82,8 +82,6 @@ def files(path="*", case=True):
     For a case insensitive search, call files() with case=False
     """
     from .iglob import iglob
-    # if type(path)==unicode:
-    #     path.encode('utf-8')
     path = os.path.expanduser(path)
 
     return list(iglob(path, case=case))
@@ -96,8 +94,8 @@ def autotext(sourceFile):
 ### Permutation sugar ###
 
 def _as_sequence(seq):
-    if not hasattr(seq, '__getitem__'):
-        badtype = 'ordered, shuffled, and friends only work for strings, tuples and lists (not %s)' % type(seq)
+    if not hasattr(seq, '__getitem__') and not isinstance(seq, Collection):
+        badtype = 'choice, ordered, shuffled, and friends only work for strings, lists, and other sized collections (not %s)' % type(seq)
         raise DeviceError(badtype)
     return list(seq)
 
@@ -147,7 +145,7 @@ def order(seq, *names, **kwargs):
     return [it[1] for it in reordered]
 
 def ordered(seq, *names, **kwargs):
-    """Return a sorted copy of a list or tuple, optionally using a common item or
+    """Return a sorted copy of a string, list, or other collection, optionally using a common item or
     attr name of the elements within the sequence.
 
     If included, *names should be one or more strings indicating which `fields` of
@@ -166,10 +164,15 @@ def ordered(seq, *names, **kwargs):
     return _as_before(seq, sorted(lst, key=_key(lst, names), **kwargs))
 
 def shuffled(seq):
-    """Returns a random permutation of a list or tuple (without modifying the original)"""
+    """Returns a random permutation of a string, list, or other collection (without modifying the original)"""
     lst = _as_sequence(seq)
     shuffle(lst)
     return _as_before(seq, lst)
+
+def choice(seq):
+    """Returns a random item from a string, list, or other collection (or a random key from a dict)"""
+    indexable = hasattr(seq, '__getitem__') and not isinstance(seq, Mapping)
+    return _choice(seq if indexable else _as_sequence(seq))
 
 ### deepcopy helpers ###
 
@@ -218,10 +221,10 @@ def numlike(obj):
 
 ### give ordered- and default-dict a nicer repr ###
 
-class BetterRepr(object):
+class BetterRepr:
     def __repr__(self, indent=2):
         result = '%s{'%self.__class__.__name__
-        for k,v in self.iteritems():
+        for k,v in self.items():
             if isinstance(v, BetterRepr):
                 vStr = v.__repr__(indent + 2)
             else:
@@ -261,7 +264,7 @@ class ddict(BetterRepr,defaultdict):
         lst_dict['foo'].append(42)    # sets 'foo' to [42]
 
         num_dict = ddict(int)
-        print num_dict['bar']         # prints '0'
+        print(num_dict['bar'])        # prints '0'
         num_dict['baz'] += 2          # increments 'baz' from 0 to 2
 
     """
@@ -277,7 +280,7 @@ class adict(BetterRepr, dict):
     but the assigned value can be read out using traditional `d["name"]` syntax.
     """
     def __init__(self, *args, **kw):
-        super(adict, self).__init__(*args, **kw)
+        super().__init__(*args, **kw)
         self.__initialised = True
 
     def __getattr__(self, key):

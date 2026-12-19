@@ -6,17 +6,17 @@ from objc import super
 from ..lib.cocoa import *
 from ..lib import pathmatics
 from ..lib._native import PDPath
-from ..lib.io import Distiller
+from ..lib.io import Distiller, _zoom_for
 from ..util import trim_zeroes, autorelease
-from .geometry import Size, px, inch, mm, cm, pica
+from .geometry import Size, Region, px, inch, mm, cm, pica
 from .profiles import Output, RGB, CMYK
-from .colors import Gradient
+from .colors import Gradient, Pattern
 from .effects import Effect, Stencil, Frob, _commit_all
 from .bezier import Bezier
 from .image import Image
 from .. import gfx, DeviceError
 
-class Canvas(object):
+class Canvas:
     _ctx = None
 
     def __init__(self, width=512, height=512, unit=px):
@@ -111,13 +111,12 @@ class Canvas(object):
     def _getImageData(self, format, zoom=1.0, colors=None):
         return self.commit(Output.parse(colors, format))._getImageData(format, zoom)
 
-    def save(self, fname, format=None, zoom=1.0, cmyk=False, colors=None):
+    def save(self, fname, format=None, zoom=None, cmyk=False, colors=None):
         """Write the current graphics objects to an image file (in `colors`, or CMYK if `cmyk` is set)"""
         format = (format or fname.rsplit('.',1)[-1]).lower()
         self.commit(Output.parse(CMYK if cmyk else colors, format)).save(fname, format, zoom)
 
-
-class Frame(object):
+class Frame:
     """A committed copy of a Canvas (or of another Frame, with output/proof settings)"""
 
     def __init__(self, src, output=None, proof=None):
@@ -129,6 +128,7 @@ class Frame(object):
             mode = src.output.mode if copying else (src._ctx._output.mode if src._ctx else RGB)
             output = Output.working(mode)
         self.output = output # from export(colors=), else the working space
+        self._tilings = src._tilings if copying else (src._ctx._tilecache if src._ctx else None) # its document's pattern renders
 
         # texts resolve their colors while committing
         with gfx._state.using(committing=self):
@@ -146,6 +146,11 @@ class Frame(object):
                 rect = ((0,0), self.pagesize)
                 if isinstance(self.background, Gradient):
                     self.background.fill(rect)
+                elif isinstance(self.background, Pattern):
+                    port = gfx._state.port
+                    CGContextBeginPath(port)
+                    CGContextAddRect(port, rect)
+                    self.background._fill(port)
                 else:
                     CGContextSetFillColorWithColor(gfx._state.port, self.background.cgColor)
                     NSRectFillUsingOperation(rect, NSCompositeSourceOver)
@@ -166,6 +171,24 @@ class Frame(object):
         img.addRepresentation_(bitmap)
         img.setFlipped_(True)
         return img
+
+    def _extent(self, grobs):
+        # the bounds of the grobs' shapes (excluding strokes)
+        extent = Region()
+        for grob in grobs:
+            if isinstance(grob, (Stencil, Frob)):
+                box = self._extent(grob.contents)
+                if isinstance(grob, Stencil) and hasattr(grob, 'path') and not grob.evenodd:
+                    box = box.intersect(grob.path._screen_transform.apply(grob.path).bounds) # constrain to clip()'s bounds
+            elif isinstance(grob, Image):
+                box = grob._screen_transform.apply(grob._outline).bounds
+            elif isinstance(grob, Bezier):
+                box = grob._screen_transform.apply(grob).bounds
+            else:
+                path = grob.path # text's glyphs
+                box = path._screen_transform.apply(path).bounds
+            extent = extent.union(box)
+        return extent
 
     def _traced(self, grobs):
         # the union of the grobs' shapes, in the frame's px space
@@ -333,15 +356,16 @@ class Frame(object):
             CGImageDestinationFinalize(cgDest)
             return cgData, surface
 
-    def save(self, fname, format=None, zoom=1.0):
+    def save(self, fname, format=None, zoom=None):
         """Write the current graphics objects to an image file"""
         if format is None:
             format = fname.rsplit('.',1)[-1].lower()
+        zoom = _zoom_for(fname, format, zoom)
         data = self._getImageData(format, zoom, os.path.splitext(os.path.basename(fname))[0])
         fname = NSString.stringByExpandingTildeInPath(fname)
         data.writeToFile_atomically_(fname, False)
 
-class FrameBounds(object):
+class FrameBounds:
     """Where a frame's grobs can draw"""
 
     # blend modes that reach outside the shape
@@ -440,7 +464,7 @@ class PostScriptView(NSView):
     # dataWithEPSInsideRect_ instead
 
     def initWithCanvas_(self, canvas):
-        super(PostScriptView, self).initWithFrame_( ((0, 0), canvas.pagesize) )
+        super().initWithFrame_( ((0, 0), canvas.pagesize) )
         self.canvas = canvas
         return self
 

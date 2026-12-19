@@ -13,8 +13,8 @@ for path in sorted(glob.glob(os.path.join(out, '*', 'report-*.json'))):
     if not rep['rounds']:
         print('| %s | | no rounds | | | | | | | ❌ |' % rep['mode'])
     for rnd in rep['rounds']:
-        if 'error' in rnd:
-            print('| %s | %s | | | %s | | | | | ❌ |' % (rep['mode'], rnd['round'], rnd['error']))
+        if 'error' in rnd or 'panel' not in rnd:
+            print('| %s | %s | | | %s | | | | | ❌ |' % (rep['mode'], rnd['round'], rnd.get('error', 'no panel check')))
             continue
         panel = rnd['panel']
         appeared = '%s (%ss)' % ('yes' if panel['appeared'] else '**no**', panel['secs'])

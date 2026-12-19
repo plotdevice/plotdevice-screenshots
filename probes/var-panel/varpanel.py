@@ -264,8 +264,9 @@ def open_in_app():
     from Foundation import NSURL
     def opening():
         dc = NSDocumentController.sharedDocumentController()
-        dc.openDocumentWithContentsOfURL_display_completionHandler_(NSURL.fileURLWithPath_(SCRIPT), True,
-            lambda doc, shown, err: log('opened', doc is not None, err))
+        # the synchronous form, since pyobjc has no block signature for the completion handler
+        doc, err = dc.openDocumentWithContentsOfURL_display_error_(NSURL.fileURLWithPath_(SCRIPT), True, None)
+        log('opened', doc is not None, err)
     on_main(opening)
     def opened():
         def finding():
@@ -381,7 +382,7 @@ def main():
                 one_round(n)
             except Exception as e:
                 traceback.print_exc()
-                report['rounds'].append(dict(round=n, error=repr(e)))
+                report['rounds'][-1]['error'] = repr(e) # one_round adds its entry first
         log('done')
     except Exception as e:
         traceback.print_exc()

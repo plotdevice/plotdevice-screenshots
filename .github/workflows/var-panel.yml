@@ -1,0 +1,81 @@
+name: var-panel
+# does var() open the variables panel, and does dragging its slider re-render the canvas, on macos 15, 26, and 27?
+# (the probe's canonical copy lives in plotdevice's _cc/qa/var-panel)
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: times the app opens, runs & closes the script
+        required: false
+        default: '3'
+
+jobs:
+  # the release build, shared with manual.yml through the cache key
+  build:
+    name: build with the macos 15 sdk
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: PlotDevice.zip
+          key: app-macos-15-${{ hashFiles('plotdevice/**') }}
+
+      - name: build PlotDevice.app
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: plotdevice
+        run: |
+          git init -q && git add -A && git -c user.name=ci -c user.email=ci@localhost commit -qm snapshot # make.py counts commits
+          python3 -u make.py app
+          ditto -c -k --keepParent dist/PlotDevice.app ../PlotDevice.zip
+
+  probe:
+    name: probe on ${{ matrix.runner }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26, xcode-27]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: PlotDevice.zip
+          key: app-macos-15-${{ hashFiles('plotdevice/**') }}
+          fail-on-cache-miss: true
+
+      - name: run the probe
+        run: |
+          sw_vers
+          ditto -x -k PlotDevice.zip "$RUNNER_TEMP/app"
+          APP="$RUNNER_TEMP/app/PlotDevice.app"
+          CLI="$APP/Contents/Frameworks/Python.framework/Versions/Current/bin/plotdevice"
+          OUT="$RUNNER_TEMP/var-panel/${{ matrix.runner }}"
+          mkdir -p "$OUT"
+          sw_vers > "$OUT/sw_vers.txt"
+          cp SNAPSHOT "$OUT/" 2>/dev/null || true
+          export PYTHONPATH="$PWD/probes/var-panel" PD_VARPANEL_SCRIPT="$PWD/plotdevice/examples/Text/RandomFont.pv"
+          export PD_VARPANEL_ROUNDS="${{ github.event.inputs.rounds || '3' }}"
+
+          # the app, opening the example as a document
+          PD_VARPANEL_DIR="$OUT/app" PD_VARPANEL_MODE=app \
+            "$APP/Contents/MacOS/PlotDevice" -ApplePersistenceIgnoreState YES 2>&1 | tee "$OUT/log-app.txt" || true
+
+          # the command line tool's viewer window
+          PD_VARPANEL_DIR="$OUT/viewer" PD_VARPANEL_MODE=viewer \
+            "$CLI" "$PD_VARPANEL_SCRIPT" 2>&1 | tee "$OUT/log-viewer.txt" || true
+
+          python3 probes/var-panel/summary.py "$OUT" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: var-panel-${{ matrix.runner }}
+          path: ${{ runner.temp }}/var-panel
+          retention-days: 14

@@ -57,6 +57,8 @@ jobs:
           system_profiler SPDisplaysDataType > "$OUT/displays.txt" 2>&1 || true
           cp SNAPSHOT "$OUT/" 2>/dev/null || true
           (cd "$RUNNER_TEMP" && "$PYTHON" -u "$GITHUB_WORKSPACE/probes/tile-budget/probe.py" "$OUT") 2>&1 | tee "$OUT/log.txt"
+          # the same renders in core image alone, with variations on rendering a box (inputs captured on macos 15)
+          "$PYTHON" -u probes/tile-budget/cimin.py probes/tile-budget/capture "$OUT/cimin" 2>&1 | tee "$OUT/cimin.txt"
           python3 probes/tile-budget/summary.py "$OUT" "${{ matrix.runner }}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4

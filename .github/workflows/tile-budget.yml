@@ -1,0 +1,67 @@
+name: tile-budget
+# why does test_bitmap_pattern_tilings_stay_within_budget fail on macos 26: does a pattern's tiling render differently
+# when each box renders on its own rather than being cropped from a whole-port render, and only on the gpu?
+# (the probe's canonical copy lives in plotdevice's _cc/qa/tile-budget)
+on:
+  workflow_dispatch:
+
+jobs:
+  # the release build, shared with manual.yml & var-panel.yml through the cache key
+  build:
+    name: build with the macos 15 sdk
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: PlotDevice.zip
+          key: app-macos-15-${{ hashFiles('plotdevice/**') }}
+
+      - name: build PlotDevice.app
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: plotdevice
+        run: |
+          git init -q && git add -A && git -c user.name=ci -c user.email=ci@localhost commit -qm snapshot # make.py counts commits
+          python3 -u make.py app
+          ditto -c -k --keepParent dist/PlotDevice.app ../PlotDevice.zip
+
+  probe:
+    name: probe on ${{ matrix.runner }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26, xcode-27]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: PlotDevice.zip
+          key: app-macos-15-${{ hashFiles('plotdevice/**') }}
+          fail-on-cache-miss: true
+
+      - name: run the probe
+        run: |
+          sw_vers
+          ditto -x -k PlotDevice.zip "$RUNNER_TEMP/app"
+          PYTHON="$RUNNER_TEMP/app/PlotDevice.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3"
+          OUT="$RUNNER_TEMP/tile-budget/${{ matrix.runner }}"
+          mkdir -p "$OUT"
+          sw_vers > "$OUT/sw_vers.txt"
+          system_profiler SPDisplaysDataType > "$OUT/displays.txt" 2>&1 || true
+          cp SNAPSHOT "$OUT/" 2>/dev/null || true
+          (cd "$RUNNER_TEMP" && "$PYTHON" -u "$GITHUB_WORKSPACE/probes/tile-budget/probe.py" "$OUT") 2>&1 | tee "$OUT/log.txt"
+          python3 probes/tile-budget/summary.py "$OUT" "${{ matrix.runner }}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tile-budget-${{ matrix.runner }}
+          path: ${{ runner.temp }}/tile-budget
+          retention-days: 14

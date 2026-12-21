@@ -61,6 +61,20 @@ jobs:
           "$PYTHON" -u probes/tile-budget/cimin.py probes/tile-budget/capture "$OUT/cimin" 2>&1 | tee "$OUT/cimin.txt"
           python3 probes/tile-budget/summary.py "$OUT" "${{ matrix.runner }}" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # the test itself, importing plotdevice from the app (-P keeps the snapshot's source tree off the front of sys.path)
+      - name: run the budget test
+        working-directory: plotdevice
+        shell: bash
+        run: |
+          PYTHON="$RUNNER_TEMP/app/PlotDevice.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3"
+          "$PYTHON" -P -c "
+          import sys; sys.path.append('.')
+          import unittest
+          from tests.color import ColorTests
+          r = unittest.TextTestRunner(verbosity=2).run(unittest.TestLoader().loadTestsFromName('test_bitmap_pattern_tilings_stay_within_budget', ColorTests))
+          sys.exit(not r.wasSuccessful())" 2>&1 | tee "$RUNNER_TEMP/tile-budget/${{ matrix.runner }}/unittest.txt"
+          echo "budget test on ${{ matrix.runner }}: passed" >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -43,11 +43,12 @@ export(tile)
 paints = [Pattern(tile, x=3 * i) for i in range(6)]
 RECTS = [((i * 37) % 100, (i * 23) % 100, 20, 20) for i in range(60)]
 
-def render(name):
+def render(name, turn=0):
     clear(all)
     size(120, 120)
-    for i, (x, y, w, h) in enumerate(RECTS):
-        rect(x, y, w, h, fill=paints[i % 6])
+    with rotate(turn):
+        for i, (x, y, w, h) in enumerate(RECTS):
+            rect(x, y, w, h, fill=paints[i % 6])
     path = join(OUT, name + '.png')
     export(path, zoom=2)
     return pixels(path)
@@ -62,14 +63,14 @@ class SoftwareContexts:
         software_contexts.append(context)
         return context
 
-def run(renderer, budget, name):
+def run(renderer, budget, name, turn=0):
     colors.CIContext = SoftwareContexts if renderer == 'software' else real_contexts
     saved = colors.Tilings.BUDGET
     colors.Tilings.BUDGET = budget
     try:
         _ctx._tilecache.clear()
         _ctx._tilecache._contexts.clear() # make new contexts with this renderer
-        result = render(name)
+        result = render(name, turn)
         kept = _ctx._tilecache._bytes
     finally:
         colors.Tilings.BUDGET = saved
@@ -127,6 +128,9 @@ for renderer in ('default', 'software'):
         for n in (1, 2):
             name = '%s-%s-%d' % (renderer, kind, n)
             renders[name] = run(renderer, budget, name)
+        # the scene rotated, where tilings sample linearly on every macOS version
+        name = '%s-%s-rotated' % (renderer, kind)
+        renders[name] = run(renderer, budget, name, turn=30)
 
 for renderer in ('default', 'software'):
     r = renderer
@@ -135,6 +139,8 @@ for renderer in ('default', 'software'):
         compare(renders[r + '-roomy-1'], renders[r + '-roomy-2'], r + ': roomy, run twice'),
         compare(renders[r + '-tight-1'], renders[r + '-tight-2'], r + ': tight, run twice'),
     ]
+for r in ('default', 'software'):
+    report['comparisons'].append(compare(renders[r + '-roomy-rotated'], renders[r + '-tight-rotated'], r + ': roomy vs tight, rotated 30°', diffmap=r + '-rotated-diff.png'))
 report['comparisons'].append(compare(renders['default-roomy-1'], renders['software-roomy-1'], 'default vs software (roomy)'))
 report['comparisons'].append(compare(renders['default-tight-1'], renders['software-tight-1'], 'default vs software (tight)'))
 

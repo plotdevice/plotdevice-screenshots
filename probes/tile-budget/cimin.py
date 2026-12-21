@@ -42,12 +42,17 @@ contexts = dict(
     default=Q.CIContext.contextWithOptions_({Q.kCIContextWorkingColorSpace: SPACE, Q.kCIContextOutputColorSpace: SPACE}),
     software=Q.CIContext.contextWithOptions_({Q.kCIContextWorkingColorSpace: SPACE, Q.kCIContextOutputColorSpace: SPACE, Q.kCIContextUseSoftwareRenderer: True}))
 
-def block(stamp, matrix, area, intermediate=True, sampler=None):
+def block(stamp, matrix, area, intermediate=True, sampler=None, margin=2, materialize=None):
     # Tilings.render's image: the stamp repeated, cropped to the area's reach, flattened, then transformed
     tiled = Q.CIImage.imageWithCGImage_(stamp).imageByApplyingFilter_withInputParameters_('CIAffineTile', {'inputTransform': NSAffineTransform.transform()})
-    reach = Q.CGRectInset(Q.CGRectApplyAffineTransform(area, Q.CGAffineTransformInvert(matrix)), -2, -2)
+    reach = Q.CGRectInset(Q.CGRectApplyAffineTransform(area, Q.CGAffineTransformInvert(matrix)), -margin, -margin)
     image = tiled.imageByCroppingToRect_(reach)
-    if intermediate:
+    if materialize:
+        # flatten the block ourselves, on a pixel grid tied to the tile's (with whole-pixel bounds)
+        reach = Q.CGRectIntegral(reach)
+        flat = materialize.createCGImage_fromRect_(tiled.imageByCroppingToRect_(reach), reach)
+        image = Q.CIImage.imageWithCGImage_(flat).imageByApplyingTransform_(Q.CGAffineTransformMakeTranslation(reach.origin.x, reach.origin.y))
+    elif intermediate:
         image = image.imageByInsertingIntermediate()
     if sampler == 'nearest':
         image = image.imageBySamplingNearest()
@@ -80,6 +85,12 @@ def snapped(ctx, stamp, matrix, area, port, grid=64, **opts):
     big = current(ctx, stamp, matrix, rect(x0, y0, x1 - x0, y1 - y0), **opts)
     return Q.CGImageCreateWithImageInRect(big, ((x - x0, (y1 - y0) - (y - y0) - h), (w, h)))
 
+def padded(ctx, stamp, matrix, area, pad=2, **opts):
+    # render the area grown by `pad` device pixels on every side, then crop out the area
+    (x, y), (w, h) = area.origin, area.size
+    big = current(ctx, stamp, matrix, rect(x - pad, y - pad, w + 2 * pad, h + 2 * pad), **opts)
+    return Q.CGImageCreateWithImageInRect(big, ((pad, pad), (w, h)))
+
 VARIANTS = [
     ('current', current, {}),
     ('translated', translated, {}),
@@ -89,6 +100,20 @@ VARIANTS = [
     ('snapped to 64', snapped, {}),
     ('linear sampler', current, dict(sampler='linear')),
     ('nearest sampler', current, dict(sampler='nearest')),
+    ('linear sampler, margin 8', current, dict(sampler='linear', margin=8)),
+    ('linear, padded 1', padded, dict(sampler='linear', pad=1)),
+    ('linear, padded 2', padded, dict(sampler='linear', pad=2)),
+    ('linear, padded 4', padded, dict(sampler='linear', pad=4)),
+    ('linear, padded 8', padded, dict(sampler='linear', pad=8)),
+    ('padded 2', padded, dict(pad=2)),
+    ('linear, snapped to 64', snapped, dict(sampler='linear', grid=64)),
+    ('linear, snapped to 128', snapped, dict(sampler='linear', grid=128)),
+    ('linear, snapped to 256', snapped, dict(sampler='linear', grid=256)),
+    ('linear, snapped to 32', snapped, dict(sampler='linear', grid=32)),
+    ('linear, snapped to 16', snapped, dict(sampler='linear', grid=16)),
+    ('materialized', current, dict(materialize=True)),
+    ('materialized, linear', current, dict(materialize=True, sampler='linear')),
+    ('materialized, nearest', current, dict(materialize=True, sampler='nearest')),
 ]
 
 report = dict(platform=__import__('platform').mac_ver()[0], captured_on=capture['platform'], results=[])
@@ -96,6 +121,8 @@ for ctx_name in ('default', 'software'):
     ctx = contexts[ctx_name]
     for name, fn, opts in VARIANTS:
         own_whole, vs_own, vs_ref, whole_vs_ref = {}, 0, 0, 0
+        if opts.get('materialize'):
+            opts = dict(opts, materialize=ctx)
         for t in capture['tilings']:
             stamp = stamps.setdefault(t['stamp'], load(join(CAP, 'stamp-%d.png' % t['stamp'])))
             port = t['port']

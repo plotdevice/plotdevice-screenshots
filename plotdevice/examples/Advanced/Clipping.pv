@@ -16,7 +16,7 @@ size(300,300)
 # So we'll generate its Bezier inside a `with bezier()' block.
 
 with bezier() as p:
-    rotate(90) # rotate the arrow to point downward
+    rotate(90) # rotate so the arrow points downward
     arrow(150, 200, 200) # set the arrowhead location and size
 
 # Beziers have a particularly useful property called `bounds` that returns

@@ -6,7 +6,7 @@ a certain distance from each other.
 """
 
 size(600, 207)
-background(0.3,0,0.2)
+background(0.1, 0.2, 0.3)
 
 # First, create a textpath that we will use further on.
 font(150)

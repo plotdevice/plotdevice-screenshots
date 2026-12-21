@@ -1,34 +1,39 @@
+"""
+Drifting spotlights and clipping masks
+"""
+
 from math import sin, cos
+
+SPOTLIGHTS = 4 # how many to draw
+RADIUS = 100 # how big is each one
 
 size(420, 560)
 speed(60)
 
-# the number of discrete spotlights to draw
-SPOTLIGHTS = 4
-
 def draw():
-    background(0.12, 0.13, 0.18)
+    background('#122')
 
     # build up a path with multiple circles in drifting locations
-    with bezier() as holes:
+    with bezier() as spots:
         for i in range(SPOTLIGHTS):
+            # add each new dot to the path
             arc(
-                WIDTH/2 + WIDTH/2 * sin(FRAME / (40.0 + i*10)),
-                HEIGHT/2 + HEIGHT/2 * cos(FRAME / (50.0 + i*10)),
-                80, plot=False
+                WIDTH/2  +  WIDTH/1.3 * sin((FRAME - 200*i) / (50.0  + i*20) ),
+                HEIGHT/2 + HEIGHT/1.3 * cos((FRAME - 100*i) / (100.0 + i*10) ),
+                RADIUS, plot=False
             )
 
-    # everything *outside* the moving hole gets the stripes
-    with mask(holes):
-        stroke(0.95, 0.8, 0.3)
+    # Draw stripes outside of the spotlights
+    with mask(spots):
+        stroke('goldenrod')
         pen(3)
-        for i in range(-560, 420, 24):
-            line(i + (FRAME * 2) % 24, 0, i + 560 + (FRAME * 2) % 24, 560)
-    
-    with clip(holes):
+        for i in range(-int(HEIGHT), WIDTH, 24):
+            line(i + FRAME % 24, 0, dx=HEIGHT, dy=HEIGHT)
+
+    # Draw dots inside the spotlights
+    with clip(spots):
         nostroke()
-        fill(0.4, 0.75, 0.9)
-        for gx in range(0, 420, 30):
-            for gy in range(0, 560, 30):
+        fill('steelblue')
+        for gx in range(0, WIDTH, 30):
+            for gy in range(0, HEIGHT, 30):
                 arc(gx + (FRAME % 30), gy, 4)
-    

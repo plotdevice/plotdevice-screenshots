@@ -1,5 +1,5 @@
-PlotDevice 2.0.0 (20 Dec 2026)
-------------------------------
+PlotDevice 2.0.0rc1 (20 Dec 2026)
+---------------------------------
 
 ##### New Features
 
@@ -76,7 +76,7 @@ PlotDevice 2.0.0 (20 Dec 2026)
 * Image stencils passed to [`clip()`](https://plotdevice.io/ref/Compositing#clip())/[`mask()`](https://plotdevice.io/ref/Compositing#mask()) now use their raw pixel values (rather than gamma adjusting) so grey masks are much stronger than before, and `channel="black"` now weights by luminance
 * `--install` is only available in the app's version of the command line tool and packages are now kept in versioned subdirectories of the Application Support folder
 * Argument checking is stricter throughout the API, with unknown keyword arguments now raising an exception rather than being silently ignored
-
+* `star()` and `poly(points=…)` paths are now drawn clockwise like all other shapes, so overlapping a star with another shape in a `with bezier()` block is now additive rather than subtractive
 
 PlotDevice 1.0.0 (15 Jul 2022)
 ------------------------------

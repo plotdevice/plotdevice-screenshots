@@ -632,8 +632,7 @@ class Tilings:
         tiled = CIImage.imageWithCGImage_(source).imageByApplyingFilter_withInputParameters_(
             'CIAffineTile', {'inputTransform': NSAffineTransform.transform()})
 
-        # render a pixel beyond the area on each side, since core image's linear sampling (the default since macOS 26)
-        # gets the outermost pixels of a render wrong
+        # render an extra 1px beyond each side, since core image's linear sampling renders the outermost pixels incorrectly
         padded = CGRectInset(area, -1, -1)
         reach = CGRectInset(CGRectApplyAffineTransform(padded, CGAffineTransformInvert(matrix)), -2, -2)
         block = tiled.imageByCroppingToRect_(reach).imageByInsertingIntermediate()

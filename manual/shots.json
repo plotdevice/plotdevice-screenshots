@@ -24,7 +24,7 @@
    "kind": "movie",
    "settings": {
     "last": 150,
-    "fps": 30
+    "fps": 60
    },
    "where": "~/Pictures"
   },
